@@ -15,7 +15,8 @@ from urllib.parse import parse_qs, urlparse
 
 import oracledb
 
-os.environ.setdefault("HF_HOME", os.path.join(os.path.dirname(__file__), ".cache", "huggingface"))
+os.environ.setdefault("HF_HOME", os.path.join(
+    os.path.dirname(__file__), ".cache", "huggingface"))
 os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
 
 
@@ -38,7 +39,7 @@ USERNAME = os.environ.get("ORACLE_USER")
 PASSWORD = os.environ.get("ORACLE_PASSWORD")
 DSN = os.environ.get("ORACLE_DSN")
 
-MODEL_NAME = os.environ.get("EMBEDDING_MODEL", "all-MiniLM-L6-v2")
+MODEL_NAME = os.path.join(os.path.dirname(__file__), "modelo_local")
 EMBEDDING_DIMS = 384
 EMBEDDING_VECTOR_TYPE = "int8"
 TABLE_NAME = "AUTOMOTIVE_PARTS"
@@ -189,49 +190,88 @@ VEHICLE_APPLICATIONS = [
 ]
 
 PART_CATALOG = [
-    ("BRKPADF", "Frenos", "Juego de Pastillas de Freno Cerámicas Delanteras", "material de fricción cerámico de bajo polvo para un frenado delantero silencioso", 66.99),
-    ("BRKPARR", "Frenos", "Juego de Pastillas de Freno Cerámicas Traseras", "pastillas de freno cerámicas traseras de bajo ruido con sensación de pedal estable", 58.99),
-    ("ROTORF", "Frenos", "Par de Discos de Freno Delanteros Recubiertos", "discos ventilados resistentes a la corrosión para el servicio de frenos delanteros", 112.99),
-    ("ROTORR", "Frenos", "Par de Discos de Freno Traseros Recubiertos", "discos traseros recubiertos para un frenado suave y menor pulsación", 98.99),
-    ("CALIPFL", "Frenos", "Mordaza de Freno Delantera Izquierda", "mordaza remanufacturada con soporte para restaurar la fuerza de sujeción hidráulica", 92.5),
-    ("CALIPFR", "Frenos", "Mordaza de Freno Delantera Derecha", "mordaza remanufacturada con soporte para reparaciones de frenos agarrotados o con fugas", 92.5),
-    ("AIFILT", "Filtros", "Filtro de Aire del Motor", "filtro de admisión plisado que bloquea el polvo antes de que llegue al motor", 19.25),
-    ("CABFIL", "Filtros", "Filtro de Aire de Cabina de Carbón Activado", "filtro de cabina de carbón para reducir el polen, los olores y los contaminantes de la carretera", 25.5),
-    ("OILFIL", "Filtros", "Filtro de Aceite Roscado", "filtro de aceite de motor con válvula antirretorno para una lubricación limpia", 10.75),
-    ("FUELFI", "Combustible", "Filtro de Combustible", "filtro de combustible en línea que atrapa sedimentos antes de los inyectores y los rieles de la bomba", 21.99),
-    ("SPARKI", "Encendido", "Juego de Bujías de Iridio", "bujías de iridio de larga duración para una combustión confiable y un ralentí suave", 46.99),
-    ("IGNCOI", "Encendido", "Bobina de Encendido", "bobina de ajuste directo para diagnósticos de fallos de encendido, ralentí irregular y chispa débil", 54.75),
-    ("BATAGM", "Eléctrico", "Batería AGM", "batería de arranque tipo AGM para altas cargas eléctricas de accesorios", 218.99),
-    ("ALTNEW", "Eléctrico", "Alternador", "alternador del sistema de carga para reparaciones por advertencia de batería con bajo voltaje", 245.0),
-    ("STARTM", "Eléctrico", "Motor de Arranque", "motor de arranque de repuesto para condiciones de arranque lento o nulo", 179.99),
-    ("ABSENS", "Eléctrico", "Sensor de Velocidad de Rueda ABS", "sensor de velocidad de rueda para fallos de control de tracción y frenos antibloqueo", 38.5),
-    ("HEADLH", "Iluminación", "Par de Bombillas LED para Faros", "bombillas LED de luz blanca brillante para mejorar la visibilidad nocturna", 52.0),
-    ("TAILLA", "Iluminación", "Conjunto de Luz Trasera", "conjunto de luz trasera de ajuste directo con lente transparente y carcasa sellada", 88.25),
-    ("STRUTL", "Suspensión", "Conjunto Completo de Amortiguador Delantero Izquierdo", "amortiguador con resorte, soporte y rodamiento para restaurar el control de manejo", 148.99),
-    ("STRUTR", "Suspensión", "Conjunto Completo de Amortiguador Delantero Derecho", "conjunto de amortiguador para una dirección estable y menor hundimiento delantero", 148.99),
-    ("SHOCKR", "Suspensión", "Par de Amortiguadores Traseros", "amortiguadores traseros a gas para mejorar el amortiguamiento y el contacto con el neumático", 84.99),
-    ("CTRLAR", "Suspensión", "Brazo de Control Inferior", "brazo de control con bujes y rótula para la estabilidad de la alineación", 118.5),
-    ("TIEROD", "Dirección", "Terminal de Barra de Dirección Exterior", "terminal de la dirección para holgura, desvío o desgaste desigual de los neumáticos", 31.75),
-    ("HUBASM", "Extremo de Rueda", "Conjunto de Cubo de Rueda Delantero", "conjunto sellado de cubo y rodamiento para ruido de rueda y fallos de ABS", 124.99),
-    ("CVAXLE", "Tren Motriz", "Eje Homocinético", "eje homocinético para chasquidos en las curvas o reparación de fuelle roto", 101.5),
-    ("RADALU", "Refrigeración", "Radiador de Aluminio", "radiador de ajuste directo para fugas de refrigerante y protección contra el sobrecalentamiento", 188.99),
-    ("WATPMP", "Refrigeración", "Bomba de Agua del Motor", "bomba de agua para fugas de circulación de refrigerante y reparaciones de sobrecalentamiento", 76.25),
-    ("THERMO", "Refrigeración", "Conjunto de Carcasa del Termostato", "termostato y carcasa para regular la temperatura de funcionamiento del motor", 42.99),
-    ("OXYUP", "Emisiones", "Sensor de Oxígeno Ascendente", "sensor de relación aire-combustible para ajuste de combustible y diagnósticos de emisiones", 69.99),
-    ("CATCON", "Emisiones", "Convertidor Catalítico", "convertidor de ajuste directo para reparar fallos de eficiencia de emisiones", 329.0),
-    ("MUFFLR", "Escape", "Conjunto de Silenciador Trasero", "silenciador de repuesto silencioso para sistemas de escape oxidados o ruidosos", 154.25),
-    ("BELTSR", "Motor", "Correa Serpentina", "correa de accesorios multicanal para el accionamiento del alternador, compresor y bomba de agua", 28.75),
-    ("TENSNR", "Motor", "Conjunto Tensor de Correa", "tensor automático de correa para chirridos, deslizamientos o rodamientos de polea desgastados", 64.5),
-    ("GASKVC", "Motor", "Juego de Empaques de Tapa de Válvulas", "juego de empaques para fugas de aceite alrededor de la tapa de la culata", 36.99),
-    ("WIPERB", "Exterior", "Juego de Escobillas Limpiaparabrisas", "escobillas tipo viga para todo clima, para una limpieza sin rayas del parabrisas", 29.99),
-    ("MIRROR", "Exterior", "Espejo de Puerta Eléctrico", "conjunto de espejo eléctrico calefactado para reparaciones de visibilidad y carrocería", 119.99),
-    ("WINDOW", "Interior", "Elevalunas con Motor", "elevalunas y motor para vidrios atascados o de funcionamiento lento", 87.99),
-    ("BLOWER", "Climatización", "Motor del Ventilador de Climatización", "motor de ventilador de cabina para flujo de aire débil, ruido o fallos en las velocidades del ventilador", 72.5),
+    ("BRKPADF", "Frenos", "Juego de Pastillas de Freno Cerámicas Delanteras",
+     "material de fricción cerámico de bajo polvo para un frenado delantero silencioso", 66.99),
+    ("BRKPARR", "Frenos", "Juego de Pastillas de Freno Cerámicas Traseras",
+     "pastillas de freno cerámicas traseras de bajo ruido con sensación de pedal estable", 58.99),
+    ("ROTORF", "Frenos", "Par de Discos de Freno Delanteros Recubiertos",
+     "discos ventilados resistentes a la corrosión para el servicio de frenos delanteros", 112.99),
+    ("ROTORR", "Frenos", "Par de Discos de Freno Traseros Recubiertos",
+     "discos traseros recubiertos para un frenado suave y menor pulsación", 98.99),
+    ("CALIPFL", "Frenos", "Mordaza de Freno Delantera Izquierda",
+     "mordaza remanufacturada con soporte para restaurar la fuerza de sujeción hidráulica", 92.5),
+    ("CALIPFR", "Frenos", "Mordaza de Freno Delantera Derecha",
+     "mordaza remanufacturada con soporte para reparaciones de frenos agarrotados o con fugas", 92.5),
+    ("AIFILT", "Filtros", "Filtro de Aire del Motor",
+     "filtro de admisión plisado que bloquea el polvo antes de que llegue al motor", 19.25),
+    ("CABFIL", "Filtros", "Filtro de Aire de Cabina de Carbón Activado",
+     "filtro de cabina de carbón para reducir el polen, los olores y los contaminantes de la carretera", 25.5),
+    ("OILFIL", "Filtros", "Filtro de Aceite Roscado",
+     "filtro de aceite de motor con válvula antirretorno para una lubricación limpia", 10.75),
+    ("FUELFI", "Combustible", "Filtro de Combustible",
+     "filtro de combustible en línea que atrapa sedimentos antes de los inyectores y los rieles de la bomba", 21.99),
+    ("SPARKI", "Encendido", "Juego de Bujías de Iridio",
+     "bujías de iridio de larga duración para una combustión confiable y un ralentí suave", 46.99),
+    ("IGNCOI", "Encendido", "Bobina de Encendido",
+     "bobina de ajuste directo para diagnósticos de fallos de encendido, ralentí irregular y chispa débil", 54.75),
+    ("BATAGM", "Eléctrico", "Batería AGM",
+     "batería de arranque tipo AGM para altas cargas eléctricas de accesorios", 218.99),
+    ("ALTNEW", "Eléctrico", "Alternador",
+     "alternador del sistema de carga para reparaciones por advertencia de batería con bajo voltaje", 245.0),
+    ("STARTM", "Eléctrico", "Motor de Arranque",
+     "motor de arranque de repuesto para condiciones de arranque lento o nulo", 179.99),
+    ("ABSENS", "Eléctrico", "Sensor de Velocidad de Rueda ABS",
+     "sensor de velocidad de rueda para fallos de control de tracción y frenos antibloqueo", 38.5),
+    ("HEADLH", "Iluminación", "Par de Bombillas LED para Faros",
+     "bombillas LED de luz blanca brillante para mejorar la visibilidad nocturna", 52.0),
+    ("TAILLA", "Iluminación", "Conjunto de Luz Trasera",
+     "conjunto de luz trasera de ajuste directo con lente transparente y carcasa sellada", 88.25),
+    ("STRUTL", "Suspensión", "Conjunto Completo de Amortiguador Delantero Izquierdo",
+     "amortiguador con resorte, soporte y rodamiento para restaurar el control de manejo", 148.99),
+    ("STRUTR", "Suspensión", "Conjunto Completo de Amortiguador Delantero Derecho",
+     "conjunto de amortiguador para una dirección estable y menor hundimiento delantero", 148.99),
+    ("SHOCKR", "Suspensión", "Par de Amortiguadores Traseros",
+     "amortiguadores traseros a gas para mejorar el amortiguamiento y el contacto con el neumático", 84.99),
+    ("CTRLAR", "Suspensión", "Brazo de Control Inferior",
+     "brazo de control con bujes y rótula para la estabilidad de la alineación", 118.5),
+    ("TIEROD", "Dirección", "Terminal de Barra de Dirección Exterior",
+     "terminal de la dirección para holgura, desvío o desgaste desigual de los neumáticos", 31.75),
+    ("HUBASM", "Extremo de Rueda", "Conjunto de Cubo de Rueda Delantero",
+     "conjunto sellado de cubo y rodamiento para ruido de rueda y fallos de ABS", 124.99),
+    ("CVAXLE", "Tren Motriz", "Eje Homocinético",
+     "eje homocinético para chasquidos en las curvas o reparación de fuelle roto", 101.5),
+    ("RADALU", "Refrigeración", "Radiador de Aluminio",
+     "radiador de ajuste directo para fugas de refrigerante y protección contra el sobrecalentamiento", 188.99),
+    ("WATPMP", "Refrigeración", "Bomba de Agua del Motor",
+     "bomba de agua para fugas de circulación de refrigerante y reparaciones de sobrecalentamiento", 76.25),
+    ("THERMO", "Refrigeración", "Conjunto de Carcasa del Termostato",
+     "termostato y carcasa para regular la temperatura de funcionamiento del motor", 42.99),
+    ("OXYUP", "Emisiones", "Sensor de Oxígeno Ascendente",
+     "sensor de relación aire-combustible para ajuste de combustible y diagnósticos de emisiones", 69.99),
+    ("CATCON", "Emisiones", "Convertidor Catalítico",
+     "convertidor de ajuste directo para reparar fallos de eficiencia de emisiones", 329.0),
+    ("MUFFLR", "Escape", "Conjunto de Silenciador Trasero",
+     "silenciador de repuesto silencioso para sistemas de escape oxidados o ruidosos", 154.25),
+    ("BELTSR", "Motor", "Correa Serpentina",
+     "correa de accesorios multicanal para el accionamiento del alternador, compresor y bomba de agua", 28.75),
+    ("TENSNR", "Motor", "Conjunto Tensor de Correa",
+     "tensor automático de correa para chirridos, deslizamientos o rodamientos de polea desgastados", 64.5),
+    ("GASKVC", "Motor", "Juego de Empaques de Tapa de Válvulas",
+     "juego de empaques para fugas de aceite alrededor de la tapa de la culata", 36.99),
+    ("WIPERB", "Exterior", "Juego de Escobillas Limpiaparabrisas",
+     "escobillas tipo viga para todo clima, para una limpieza sin rayas del parabrisas", 29.99),
+    ("MIRROR", "Exterior", "Espejo de Puerta Eléctrico",
+     "conjunto de espejo eléctrico calefactado para reparaciones de visibilidad y carrocería", 119.99),
+    ("WINDOW", "Interior", "Elevalunas con Motor",
+     "elevalunas y motor para vidrios atascados o de funcionamiento lento", 87.99),
+    ("BLOWER", "Climatización", "Motor del Ventilador de Climatización",
+     "motor de ventilador de cabina para flujo de aire débil, ruido o fallos en las velocidades del ventilador", 72.5),
 ]
 
 
 def make_part_number(make: str, model: str, years: str, code: str) -> str:
-    prefix = "".join(character for character in f"{make[:3]}{model[:5]}".upper() if character.isalnum())
+    prefix = "".join(character for character in f"{make[:3]}{
+                     model[:5]}".upper() if character.isalnum())
     year_code = years.split("-")[0][-2:] + years.split("-")[1][-2:]
     return f"{prefix}-{year_code}-{code}"
 
@@ -702,9 +742,11 @@ where rownum <= :result_limit`;
 
 
 def get_connection() -> oracledb.Connection:
-    missing = [name for name, value in (("ORACLE_USER", USERNAME), ("ORACLE_PASSWORD", PASSWORD), ("ORACLE_DSN", DSN)) if not value]
+    missing = [name for name, value in (
+        ("ORACLE_USER", USERNAME), ("ORACLE_PASSWORD", PASSWORD), ("ORACLE_DSN", DSN)) if not value]
     if missing:
-        raise RuntimeError(f"Missing required environment variable(s): {', '.join(missing)}")
+        raise RuntimeError(f"Missing required environment variable(s): {
+                           ', '.join(missing)}")
     return oracledb.connect(user=USERNAME, password=PASSWORD, dsn=DSN)
 
 
@@ -730,7 +772,8 @@ class Embedder:
         return quantize_embedding(vector.tolist())
 
     def encode_many(self, texts: list[str]) -> list[array.array]:
-        vectors = self.model.encode(texts, normalize_embeddings=True, batch_size=64, show_progress_bar=False)
+        vectors = self.model.encode(
+            texts, normalize_embeddings=True, batch_size=64, show_progress_bar=False)
         return [quantize_embedding(vector.tolist()) for vector in vectors]
 
 
@@ -832,7 +875,7 @@ def seed_parts(connection: oracledb.Connection, progress: Callable[[str, int, in
         )
     """
     for start in range(0, len(parts), batch_size):
-        batch = parts[start : start + batch_size]
+        batch = parts[start: start + batch_size]
         if progress:
             progress(
                 "generating embeddings",
@@ -840,14 +883,16 @@ def seed_parts(connection: oracledb.Connection, progress: Callable[[str, int, in
                 rows_inserted,
                 f"Vectorizing rows {start + 1}-{start + len(batch)}",
             )
-        embeddings = embedder.encode_many([embedding_text(part) for part in batch])
+        embeddings = embedder.encode_many(
+            [embedding_text(part) for part in batch])
         embeddings_generated += len(embeddings)
         if progress:
             progress(
                 "generating embeddings",
                 embeddings_generated,
                 rows_inserted,
-                f"Generated embeddings for {embeddings_generated} of {len(parts)} rows",
+                f"Generated embeddings for {
+                    embeddings_generated} of {len(parts)} rows",
             )
         rows = [
             {
@@ -857,13 +902,15 @@ def seed_parts(connection: oracledb.Connection, progress: Callable[[str, int, in
             for part, embedding in zip(batch, embeddings)
         ]
         if progress:
-            progress("inserting rows", embeddings_generated, rows_inserted, f"Inserting rows {start + 1}-{start + len(batch)}")
+            progress("inserting rows", embeddings_generated, rows_inserted,
+                     f"Inserting rows {start + 1}-{start + len(batch)}")
         with connection.cursor() as cursor:
             cursor.executemany(merge_sql, rows)
         connection.commit()
         rows_inserted += len(rows)
         if progress:
-            progress("inserting rows", embeddings_generated, rows_inserted, f"Inserted {rows_inserted} of {len(parts)} rows")
+            progress("inserting rows", embeddings_generated, rows_inserted,
+                     f"Inserted {rows_inserted} of {len(parts)} rows")
     return rows_inserted
 
 
@@ -877,7 +924,8 @@ def count_parts(connection: oracledb.Connection) -> int:
 
 def search_parts(connection: oracledb.Connection, query: str, limit: int, include_vectors: bool = False) -> dict[str, Any]:
     if not table_exists(connection) or count_parts(connection) < INVENTORY_TARGET:
-        raise RuntimeError(f"{TABLE_NAME} is not installed. Install data before searching.")
+        raise RuntimeError(
+            f"{TABLE_NAME} is not installed. Install data before searching.")
     vector = embedder.encode(query)
     embedding_select = ", embedding" if include_vectors else ""
     with connection.cursor() as cursor:
@@ -986,7 +1034,8 @@ def start_install_job(reset: bool) -> dict[str, Any]:
         error=None,
         reset=reset,
     )
-    thread = threading.Thread(target=run_install_job, args=(job_id, reset), daemon=True)
+    thread = threading.Thread(target=run_install_job,
+                              args=(job_id, reset), daemon=True)
     thread.start()
     return {"ok": True, "job_id": job_id, "status": "queued"}
 
@@ -1015,7 +1064,8 @@ def run_install_job(job_id: str, reset: bool) -> None:
             if reset:
                 progress("dropping table", 0, 0, f"Dropping {TABLE_NAME}")
                 reset_schema(connection)
-            progress("creating table", 0, 0, f"Creating {TABLE_NAME} if needed")
+            progress("creating table", 0, 0,
+                     f"Creating {TABLE_NAME} if needed")
             ensure_schema(connection)
             current_count = count_parts(connection)
             if not reset and current_count >= INVENTORY_TARGET:
@@ -1066,7 +1116,8 @@ class RequestHandler(BaseHTTPRequestHandler):
     server_version = "AutomotivePartsVectorSearch/1.0"
 
     def log_message(self, format: str, *args: Any) -> None:
-        sys.stderr.write("%s - - [%s] %s\n" % (self.address_string(), self.log_date_time_string(), format % args))
+        sys.stderr.write("%s - - [%s] %s\n" % (self.address_string(),
+                         self.log_date_time_string(), format % args))
 
     def read_json(self) -> dict[str, Any]:
         content_length = int(self.headers.get("Content-Length", "0"))
@@ -1100,7 +1151,8 @@ class RequestHandler(BaseHTTPRequestHandler):
                 with get_connection() as connection:
                     self.send_json(health_payload(connection))
             except Exception as exc:
-                self.send_json({"ok": False, "error": str(exc)}, HTTPStatus.INTERNAL_SERVER_ERROR)
+                self.send_json({"ok": False, "error": str(exc)},
+                               HTTPStatus.INTERNAL_SERVER_ERROR)
             return
         if parsed.path == "/api/admin/install-status":
             self.send_json(current_install_status())
@@ -1110,9 +1162,11 @@ class RequestHandler(BaseHTTPRequestHandler):
             query = params.get("q", [""])[0].strip()
             limit = int(params.get("limit", ["6"])[0])
             if not query:
-                self.send_json({"error": "Missing q query parameter"}, HTTPStatus.BAD_REQUEST)
+                self.send_json(
+                    {"error": "Missing q query parameter"}, HTTPStatus.BAD_REQUEST)
                 return
-            self.handle_search(query, limit, include_vectors=params.get("include_vectors", ["false"])[0].lower() == "true")
+            self.handle_search(query, limit, include_vectors=params.get(
+                "include_vectors", ["false"])[0].lower() == "true")
             return
         self.send_error(HTTPStatus.NOT_FOUND)
 
@@ -1121,13 +1175,16 @@ class RequestHandler(BaseHTTPRequestHandler):
         if path == "/api/admin/install":
             try:
                 payload = self.read_json()
-                response = start_install_job(reset=bool(payload.get("reset", False)))
+                response = start_install_job(
+                    reset=bool(payload.get("reset", False)))
                 status = HTTPStatus.OK if response["ok"] else HTTPStatus.CONFLICT
                 self.send_json(response, status)
             except json.JSONDecodeError:
-                self.send_json({"ok": False, "error": "Invalid JSON"}, HTTPStatus.BAD_REQUEST)
+                self.send_json(
+                    {"ok": False, "error": "Invalid JSON"}, HTTPStatus.BAD_REQUEST)
             except Exception as exc:
-                self.send_json({"ok": False, "error": str(exc)}, HTTPStatus.INTERNAL_SERVER_ERROR)
+                self.send_json({"ok": False, "error": str(exc)},
+                               HTTPStatus.INTERNAL_SERVER_ERROR)
             return
         if path != "/api/search":
             self.send_error(HTTPStatus.NOT_FOUND)
@@ -1138,17 +1195,20 @@ class RequestHandler(BaseHTTPRequestHandler):
             limit = int(payload.get("limit", 6))
             include_vectors = bool(payload.get("include_vectors", False))
             if not query:
-                self.send_json({"error": "Missing query"}, HTTPStatus.BAD_REQUEST)
+                self.send_json({"error": "Missing query"},
+                               HTTPStatus.BAD_REQUEST)
                 return
             self.handle_search(query, limit, include_vectors)
         except json.JSONDecodeError:
             self.send_json({"error": "Invalid JSON"}, HTTPStatus.BAD_REQUEST)
         except Exception as exc:
-            self.send_json({"error": str(exc)}, HTTPStatus.INTERNAL_SERVER_ERROR)
+            self.send_json({"error": str(exc)},
+                           HTTPStatus.INTERNAL_SERVER_ERROR)
 
     def handle_search(self, query: str, limit: int, include_vectors: bool = False) -> None:
         with get_connection() as connection:
-            self.send_json(search_parts(connection, query, limit, include_vectors))
+            self.send_json(search_parts(
+                connection, query, limit, include_vectors))
 
 
 def serve(host: str, port: int) -> None:
@@ -1164,12 +1224,16 @@ def serve(host: str, port: int) -> None:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Automotive parts vector search sample for Oracle Database 26ai.")
+    parser = argparse.ArgumentParser(
+        description="Automotive parts vector search sample for Oracle Database 26ai.")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8088)
-    parser.add_argument("--reset", action="store_true", help="Drop and recreate the sample table before seeding.")
-    parser.add_argument("--init-only", action="store_true", help="Create and seed the table, then exit.")
-    parser.add_argument("--auto-init", action="store_true", help="Create and seed the table before serving the web app.")
+    parser.add_argument("--reset", action="store_true",
+                        help="Drop and recreate the sample table before seeding.")
+    parser.add_argument("--init-only", action="store_true",
+                        help="Create and seed the table, then exit.")
+    parser.add_argument("--auto-init", action="store_true",
+                        help="Create and seed the table before serving the web app.")
     args = parser.parse_args()
 
     try:
@@ -1177,7 +1241,8 @@ def main() -> int:
             initialize_database(reset=args.reset)
         if args.init_only:
             with get_connection() as connection:
-                print(f"Initialized {TABLE_NAME} with {count_parts(connection)} parts.")
+                print(f"Initialized {TABLE_NAME} with {
+                      count_parts(connection)} parts.")
             return 0
         serve(args.host, args.port)
         return 0
