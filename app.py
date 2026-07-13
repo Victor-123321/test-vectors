@@ -2,12 +2,14 @@ from __future__ import annotations
 
 import argparse
 import array
+import csv
 import json
 import os
 import sys
 import threading
 import time
 import uuid
+from datetime import datetime
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Callable
@@ -38,12 +40,28 @@ load_dotenv()
 USERNAME = os.environ.get("ORACLE_USER")
 PASSWORD = os.environ.get("ORACLE_PASSWORD")
 DSN = os.environ.get("ORACLE_DSN")
+CSV_FILE_NAME = os.environ.get(
+    "PRODUCT_SALES_CSV", "ventas_productos_realistas_1200.csv")
+CSV_PATH = os.path.join(os.path.dirname(__file__), CSV_FILE_NAME)
+
+
+def load_csv_records() -> list[dict[str, str]]:
+    with open(CSV_PATH, newline="", encoding="utf-8-sig") as csv_file:
+        return list(csv.DictReader(csv_file))
+
+
+CSV_RECORDS = load_csv_records()
+CSV_PRODUCT_COUNT = len({row["sku"] for row in CSV_RECORDS})
+CSV_SALES_COUNT = len(CSV_RECORDS)
 
 MODEL_NAME = os.path.join(os.path.dirname(__file__), "modelo_local")
 EMBEDDING_DIMS = 384
 EMBEDDING_VECTOR_TYPE = "int8"
-TABLE_NAME = "AUTOMOTIVE_PARTS"
-INVENTORY_TARGET = max(1000, int(os.environ.get("INVENTORY_TARGET", "1000")))
+TABLE_NAME = "PRODUCTS"
+SALES_TABLE_NAME = "PRODUCT_SALES"
+INVENTORY_TARGET = CSV_PRODUCT_COUNT
+SALES_TARGET = CSV_SALES_COUNT
+INSTALL_TARGET = INVENTORY_TARGET + SALES_TARGET
 INSTALL_STATUS_LOCK = threading.Lock()
 INSTALL_STATUS: dict[str, Any] = {
     "ok": True,
@@ -52,257 +70,89 @@ INSTALL_STATUS: dict[str, Any] = {
     "step": "idle",
     "embeddings_generated": 0,
     "rows_inserted": 0,
-    "target_count": INVENTORY_TARGET,
+    "target_count": INSTALL_TARGET,
     "message": "No install job has run.",
 }
 
 
-SAMPLE_PARTS = [
-    {
-        "part_number": "ENG-OIL-5W30",
-        "name": "Aceite de Motor Sintético 5W-30",
-        "category": "Fluidos",
-        "description": "Aceite de motor totalmente sintético para motores de gasolina modernos; mejora los arranques en frío y la protección contra el desgaste.",
-        "unit_price": 38.99,
-    },
-    {
-        "part_number": "BRK-PAD-CER-F",
-        "name": "Juego de Pastillas de Freno Cerámicas Delanteras",
-        "category": "Frenos",
-        "description": "Pastillas de freno cerámicas de bajo polvo para el eje delantero, con un frenado silencioso.",
-        "unit_price": 64.5,
-    },
-    {
-        "part_number": "FLT-AIR-STD",
-        "name": "Filtro de Aire del Motor",
-        "category": "Filtros",
-        "description": "Filtro de admisión de aire plisado que atrapa el polvo y los residuos antes de que el aire llegue al cuerpo de aceleración.",
-        "unit_price": 18.75,
-    },
-    {
-        "part_number": "FLT-CAB-CARBON",
-        "name": "Filtro de Cabina de Carbón Activado",
-        "category": "Filtros",
-        "description": "Filtro de aire de cabina con carbón activado para reducir el polen, los olores y los contaminantes de la carretera.",
-        "unit_price": 24.25,
-    },
-    {
-        "part_number": "IGN-PLUG-IR",
-        "name": "Bujía de Iridio",
-        "category": "Encendido",
-        "description": "Bujía de iridio de larga duración para una combustión eficiente, ralentí estable y arranques en frío confiables.",
-        "unit_price": 13.49,
-    },
-    {
-        "part_number": "BAT-AGM-48",
-        "name": "Batería AGM Grupo 48",
-        "category": "Eléctrico",
-        "description": "Batería de tipo AGM para vehículos con sistemas start-stop y alta carga de accesorios.",
-        "unit_price": 219.0,
-    },
-    {
-        "part_number": "SUS-STRUT-FL",
-        "name": "Conjunto Completo de Amortiguador Delantero Izquierdo",
-        "category": "Suspensión",
-        "description": "Conjunto de amortiguador con resorte helicoidal y soporte para restaurar el control de manejo y la estabilidad de la dirección.",
-        "unit_price": 146.99,
-    },
-    {
-        "part_number": "COOL-RAD-AL",
-        "name": "Radiador de Aluminio",
-        "category": "Refrigeración",
-        "description": "Radiador de aluminio de ajuste directo que disipa el calor del motor y ayuda a prevenir el sobrecalentamiento.",
-        "unit_price": 185.25,
-    },
-    {
-        "part_number": "DRV-CV-AXLE-R",
-        "name": "Eje Homocinético Derecho",
-        "category": "Tren Motriz",
-        "description": "Eje homocinético para transferir el par motor de manera uniforme a la rueda motriz.",
-        "unit_price": 98.8,
-    },
-    {
-        "part_number": "LGT-LED-H11",
-        "name": "Par de Bombillas LED H11 para Faros",
-        "category": "Iluminación",
-        "description": "Bombillas LED de repuesto para faros con luz blanca brillante para mejorar la visibilidad nocturna.",
-        "unit_price": 52.0,
-    },
-    {
-        "part_number": "WIP-BLD-22",
-        "name": "Escobilla de Limpiaparabrisas de 22 Pulgadas",
-        "category": "Exterior",
-        "description": "Escobilla limpiaparabrisas tipo viga para todo clima, para una limpieza sin rayas de lluvia y nieve.",
-        "unit_price": 16.95,
-    },
-    {
-        "part_number": "FUEL-PUMP-IN",
-        "name": "Bomba de Combustible Eléctrica Interna",
-        "category": "Combustible",
-        "description": "Módulo de bomba de combustible eléctrica que mantiene la presión de suministro desde el tanque hasta los inyectores.",
-        "unit_price": 132.4,
-    },
-]
 
-VEHICLE_APPLICATIONS = [
-    ("2018-2024", "Toyota", "Camry", "2.5L I4"),
-    ("2016-2023", "Toyota", "Tacoma", "3.5L V6"),
-    ("2019-2024", "Toyota", "RAV4", "2.5L I4"),
-    ("2018-2023", "Honda", "Accord", "1.5L Turbo"),
-    ("2016-2024", "Honda", "Civic", "2.0L I4"),
-    ("2017-2024", "Honda", "CR-V", "1.5L Turbo"),
-    ("2015-2023", "Ford", "F-150", "3.5L EcoBoost"),
-    ("2018-2024", "Ford", "Explorer", "2.3L EcoBoost"),
-    ("2017-2024", "Ford", "Escape", "1.5L EcoBoost"),
-    ("2016-2024", "Chevrolet", "Silverado 1500", "5.3L V8"),
-    ("2017-2024", "Chevrolet", "Equinox", "1.5L Turbo"),
-    ("2016-2023", "Chevrolet", "Malibu", "1.5L Turbo"),
-    ("2017-2024", "GMC", "Sierra 1500", "5.3L V8"),
-    ("2019-2024", "Ram", "1500", "5.7L HEMI V8"),
-    ("2018-2024", "Jeep", "Wrangler", "3.6L V6"),
-    ("2017-2024", "Jeep", "Grand Cherokee", "3.6L V6"),
-    ("2018-2024", "Subaru", "Outback", "2.5L H4"),
-    ("2017-2024", "Subaru", "Forester", "2.5L H4"),
-    ("2018-2024", "Nissan", "Altima", "2.5L I4"),
-    ("2017-2024", "Nissan", "Rogue", "2.5L I4"),
-    ("2016-2023", "Nissan", "Frontier", "3.8L V6"),
-    ("2017-2024", "Hyundai", "Elantra", "2.0L I4"),
-    ("2018-2024", "Hyundai", "Tucson", "2.5L I4"),
-    ("2016-2023", "Hyundai", "Santa Fe", "2.4L I4"),
-    ("2017-2024", "Kia", "Sorento", "2.5L I4"),
-    ("2018-2024", "Kia", "Sportage", "2.4L I4"),
-    ("2016-2024", "Mazda", "CX-5", "2.5L I4"),
-    ("2017-2024", "Mazda", "Mazda3", "2.5L I4"),
-    ("2018-2024", "Volkswagen", "Jetta", "1.4L Turbo"),
-    ("2018-2024", "Volkswagen", "Tiguan", "2.0L Turbo"),
-    ("2016-2024", "BMW", "330i", "2.0L Turbo"),
-    ("2017-2024", "BMW", "X3", "2.0L Turbo"),
-    ("2016-2024", "Mercedes-Benz", "C300", "2.0L Turbo"),
-    ("2017-2024", "Mercedes-Benz", "GLC300", "2.0L Turbo"),
-    ("2017-2024", "Audi", "A4", "2.0L Turbo"),
-    ("2018-2024", "Audi", "Q5", "2.0L Turbo"),
-    ("2017-2024", "Lexus", "RX350", "3.5L V6"),
-    ("2018-2024", "Lexus", "ES350", "3.5L V6"),
-    ("2016-2024", "Acura", "MDX", "3.5L V6"),
-    ("2018-2024", "Volvo", "XC60", "2.0L Turbo"),
-    ("2017-2024", "Tesla", "Model 3", "Electric"),
-    ("2020-2024", "Tesla", "Model Y", "Electric"),
-]
-
-PART_CATALOG = [
-    ("BRKPADF", "Frenos", "Juego de Pastillas de Freno Cerámicas Delanteras",
-     "material de fricción cerámico de bajo polvo para un frenado delantero silencioso", 66.99),
-    ("BRKPARR", "Frenos", "Juego de Pastillas de Freno Cerámicas Traseras",
-     "pastillas de freno cerámicas traseras de bajo ruido con sensación de pedal estable", 58.99),
-    ("ROTORF", "Frenos", "Par de Discos de Freno Delanteros Recubiertos",
-     "discos ventilados resistentes a la corrosión para el servicio de frenos delanteros", 112.99),
-    ("ROTORR", "Frenos", "Par de Discos de Freno Traseros Recubiertos",
-     "discos traseros recubiertos para un frenado suave y menor pulsación", 98.99),
-    ("CALIPFL", "Frenos", "Mordaza de Freno Delantera Izquierda",
-     "mordaza remanufacturada con soporte para restaurar la fuerza de sujeción hidráulica", 92.5),
-    ("CALIPFR", "Frenos", "Mordaza de Freno Delantera Derecha",
-     "mordaza remanufacturada con soporte para reparaciones de frenos agarrotados o con fugas", 92.5),
-    ("AIFILT", "Filtros", "Filtro de Aire del Motor",
-     "filtro de admisión plisado que bloquea el polvo antes de que llegue al motor", 19.25),
-    ("CABFIL", "Filtros", "Filtro de Aire de Cabina de Carbón Activado",
-     "filtro de cabina de carbón para reducir el polen, los olores y los contaminantes de la carretera", 25.5),
-    ("OILFIL", "Filtros", "Filtro de Aceite Roscado",
-     "filtro de aceite de motor con válvula antirretorno para una lubricación limpia", 10.75),
-    ("FUELFI", "Combustible", "Filtro de Combustible",
-     "filtro de combustible en línea que atrapa sedimentos antes de los inyectores y los rieles de la bomba", 21.99),
-    ("SPARKI", "Encendido", "Juego de Bujías de Iridio",
-     "bujías de iridio de larga duración para una combustión confiable y un ralentí suave", 46.99),
-    ("IGNCOI", "Encendido", "Bobina de Encendido",
-     "bobina de ajuste directo para diagnósticos de fallos de encendido, ralentí irregular y chispa débil", 54.75),
-    ("BATAGM", "Eléctrico", "Batería AGM",
-     "batería de arranque tipo AGM para altas cargas eléctricas de accesorios", 218.99),
-    ("ALTNEW", "Eléctrico", "Alternador",
-     "alternador del sistema de carga para reparaciones por advertencia de batería con bajo voltaje", 245.0),
-    ("STARTM", "Eléctrico", "Motor de Arranque",
-     "motor de arranque de repuesto para condiciones de arranque lento o nulo", 179.99),
-    ("ABSENS", "Eléctrico", "Sensor de Velocidad de Rueda ABS",
-     "sensor de velocidad de rueda para fallos de control de tracción y frenos antibloqueo", 38.5),
-    ("HEADLH", "Iluminación", "Par de Bombillas LED para Faros",
-     "bombillas LED de luz blanca brillante para mejorar la visibilidad nocturna", 52.0),
-    ("TAILLA", "Iluminación", "Conjunto de Luz Trasera",
-     "conjunto de luz trasera de ajuste directo con lente transparente y carcasa sellada", 88.25),
-    ("STRUTL", "Suspensión", "Conjunto Completo de Amortiguador Delantero Izquierdo",
-     "amortiguador con resorte, soporte y rodamiento para restaurar el control de manejo", 148.99),
-    ("STRUTR", "Suspensión", "Conjunto Completo de Amortiguador Delantero Derecho",
-     "conjunto de amortiguador para una dirección estable y menor hundimiento delantero", 148.99),
-    ("SHOCKR", "Suspensión", "Par de Amortiguadores Traseros",
-     "amortiguadores traseros a gas para mejorar el amortiguamiento y el contacto con el neumático", 84.99),
-    ("CTRLAR", "Suspensión", "Brazo de Control Inferior",
-     "brazo de control con bujes y rótula para la estabilidad de la alineación", 118.5),
-    ("TIEROD", "Dirección", "Terminal de Barra de Dirección Exterior",
-     "terminal de la dirección para holgura, desvío o desgaste desigual de los neumáticos", 31.75),
-    ("HUBASM", "Extremo de Rueda", "Conjunto de Cubo de Rueda Delantero",
-     "conjunto sellado de cubo y rodamiento para ruido de rueda y fallos de ABS", 124.99),
-    ("CVAXLE", "Tren Motriz", "Eje Homocinético",
-     "eje homocinético para chasquidos en las curvas o reparación de fuelle roto", 101.5),
-    ("RADALU", "Refrigeración", "Radiador de Aluminio",
-     "radiador de ajuste directo para fugas de refrigerante y protección contra el sobrecalentamiento", 188.99),
-    ("WATPMP", "Refrigeración", "Bomba de Agua del Motor",
-     "bomba de agua para fugas de circulación de refrigerante y reparaciones de sobrecalentamiento", 76.25),
-    ("THERMO", "Refrigeración", "Conjunto de Carcasa del Termostato",
-     "termostato y carcasa para regular la temperatura de funcionamiento del motor", 42.99),
-    ("OXYUP", "Emisiones", "Sensor de Oxígeno Ascendente",
-     "sensor de relación aire-combustible para ajuste de combustible y diagnósticos de emisiones", 69.99),
-    ("CATCON", "Emisiones", "Convertidor Catalítico",
-     "convertidor de ajuste directo para reparar fallos de eficiencia de emisiones", 329.0),
-    ("MUFFLR", "Escape", "Conjunto de Silenciador Trasero",
-     "silenciador de repuesto silencioso para sistemas de escape oxidados o ruidosos", 154.25),
-    ("BELTSR", "Motor", "Correa Serpentina",
-     "correa de accesorios multicanal para el accionamiento del alternador, compresor y bomba de agua", 28.75),
-    ("TENSNR", "Motor", "Conjunto Tensor de Correa",
-     "tensor automático de correa para chirridos, deslizamientos o rodamientos de polea desgastados", 64.5),
-    ("GASKVC", "Motor", "Juego de Empaques de Tapa de Válvulas",
-     "juego de empaques para fugas de aceite alrededor de la tapa de la culata", 36.99),
-    ("WIPERB", "Exterior", "Juego de Escobillas Limpiaparabrisas",
-     "escobillas tipo viga para todo clima, para una limpieza sin rayas del parabrisas", 29.99),
-    ("MIRROR", "Exterior", "Espejo de Puerta Eléctrico",
-     "conjunto de espejo eléctrico calefactado para reparaciones de visibilidad y carrocería", 119.99),
-    ("WINDOW", "Interior", "Elevalunas con Motor",
-     "elevalunas y motor para vidrios atascados o de funcionamiento lento", 87.99),
-    ("BLOWER", "Climatización", "Motor del Ventilador de Climatización",
-     "motor de ventilador de cabina para flujo de aire débil, ruido o fallos en las velocidades del ventilador", 72.5),
-]
+def parse_csv_number(value: str) -> float:
+    return float(value.replace(",", "").strip())
 
 
-def make_part_number(make: str, model: str, years: str, code: str) -> str:
-    prefix = "".join(character for character in f"{make[:3]}{
-                     model[:5]}".upper() if character.isalnum())
-    year_code = years.split("-")[0][-2:] + years.split("-")[1][-2:]
-    return f"{prefix}-{year_code}-{code}"
+def parse_csv_sale_date(value: str) -> str:
+    return datetime.strptime(value.strip(), "%d/%m/%y").date().isoformat()
+
+
+def product_description_from_csv(row: dict[str, str]) -> str:
+    return (
+        f"{row['descripcion']}. Categoria: {row['categoria']}. "
+        f"Subcategoria: {row['subcategoria']}."
+    )
+
+
+def product_embedding_text_from_csv(row: dict[str, str]) -> str:
+    return (
+        f"Producto: {row['producto']}. "
+        f"SKU: {row['sku']}. "
+        f"Categoria principal: {row['categoria']}. "
+        f"Subcategoria especifica: {row['subcategoria']}. "
+        f"Descripcion del producto: {row['descripcion']}."
+    )
 
 
 def build_inventory_parts() -> list[dict[str, Any]]:
-    parts = list(SAMPLE_PARTS)
-    seen_part_numbers = {part["part_number"] for part in parts}
+    products_by_sku: dict[str, dict[str, Any]] = {}
+    for row in CSV_RECORDS:
+        sku = row["sku"].strip()
+        if sku in products_by_sku:
+            continue
+        products_by_sku[sku] = {
+            "part_number": sku,
+            "name": row["producto"].strip(),
+            "category": row["categoria"].strip(),
+            "description": product_description_from_csv(row),
+            "embedding_source": product_embedding_text_from_csv(row),
+            "unit_price": parse_csv_number(row["precio_unitario"]),
+        }
+    return list(products_by_sku.values())
 
-    for years, make, model, engine in VEHICLE_APPLICATIONS:
-        application = f"{years} {make} {model} {engine}"
-        for code, category, part_name, detail, price in PART_CATALOG:
-            part_number = make_part_number(make, model, years, code)
-            if part_number in seen_part_numbers:
-                continue
-            seen_part_numbers.add(part_number)
-            multiplier = 1 + (len(make) % 5) * 0.03 + (len(model) % 7) * 0.025
-            parts.append(
-                {
-                    "part_number": part_number,
-                    "name": f"{application} {part_name}",
-                    "category": category,
-                    "description": f"Repuesto de mercado alternativo de ajuste directo: {part_name.lower()} para {application}; {detail}.",
-                    "unit_price": round(price * multiplier, 2),
-                }
-            )
-            if len(parts) >= INVENTORY_TARGET:
-                return parts
 
-    if len(parts) < 1000:
-        raise RuntimeError(f"Inventory seed generated only {len(parts)} parts")
-    return parts
+def build_sales_rows(products: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    rows = []
+    for index, row in enumerate(CSV_RECORDS):
+        product_name = row["producto"].strip()
+        category = row["categoria"].strip()
+        subcategory = row["subcategoria"].strip()
+        description = row["descripcion"].strip()
+        quantity = int(parse_csv_number(row["cantidad_vendida"]))
+        unit_price = parse_csv_number(row["precio_unitario"])
+        sale_total = parse_csv_number(row["total_venta"])
+        sale_date = parse_csv_sale_date(row["fecha_de_venta"])
+        context = (
+            f"Venta de {product_name}. Descripcion: {description}. "
+            f"Categoria: {category}. Subcategoria: {subcategory}. "
+            f"SKU: {row['sku'].strip()}. Cantidad vendida: {quantity}. "
+            f"Precio unitario: {unit_price}. Total de venta: {sale_total}. "
+            f"Fecha de venta: {sale_date}."
+        )
+        rows.append(
+            {
+                "sale_code": f"CSV-{index + 1:05d}",
+                "part_number": row["sku"].strip(),
+                "sale_date": sale_date,
+                "store_location": CSV_FILE_NAME,
+                "customer_segment": category,
+                "channel": "csv",
+                "occasion": subcategory,
+                "quantity": quantity,
+                "unit_price": unit_price,
+                "sale_total": sale_total,
+                "customer_note": description,
+                "sale_context": context,
+            }
+        )
+    return rows
 
 
 HTML = """<!doctype html>
@@ -310,7 +160,7 @@ HTML = """<!doctype html>
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Automotive Parts Vector Search</title>
+  <title>Busqueda de Productos con Vectores</title>
   <script crossorigin src="https://unpkg.com/react@18/umd/react.development.js"></script>
   <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"></script>
   <script crossorigin src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
@@ -372,6 +222,8 @@ HTML = """<!doctype html>
     .price { margin-top: auto; font-weight: 700; }
     .install-layout { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 16px; align-items: start; }
     .toolbar { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 14px; }
+    .search-options { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin: -4px 0 14px; }
+    .check { display: inline-flex; align-items: center; gap: 8px; color: #33424c; font-size: 14px; }
     .progress-wrap { margin: 12px 0 8px; height: 12px; border-radius: 999px; background: #dfe5eb; overflow: hidden; }
     .progress-bar { height: 100%; background: #2f7d32; transition: width .2s ease; }
     .kv { display: grid; grid-template-columns: 140px 1fr; gap: 8px 12px; font-size: 14px; }
@@ -399,27 +251,68 @@ HTML = """<!doctype html>
     const { useEffect, useMemo, useState } = React;
 
     const EXAMPLES = [
-      "Toyota Camry front brake pads quiet",
-      "2019 F-150 misfire rough idle coil",
-      "overheating coolant leak radiator",
-      "weak cabin airflow blower motor",
-      "wheel growl ABS sensor hub",
+      "tablet para clases",
+      "mancuernas ajustables para entrenamiento en casa",
+      "cojines decorativos con fundas lavables",
+      "desodorante con proteccion de 48 horas",
+      "linterna recargable para campamento",
+    ];
+
+    const SALES_EXAMPLES = [
+      "ventas de electronicos para clases y entretenimiento",
+      "productos deportivos vendidos en cantidad",
+      "articulos de hogar para decoracion",
+      "cuidado personal e higiene",
+      "productos de camping y emergencias",
     ];
 
     function TabButton({ id, activeTab, setActiveTab, children }) {
       return <button className={activeTab === id ? "tab active" : "tab"} onClick={() => setActiveTab(id)}>{children}</button>;
     }
 
-    function SearchForm({ query, setQuery, limit, setLimit, onSubmit, loading, buttonLabel = "Search" }) {
+    function SearchForm({ query, setQuery, limit, setLimit, onSubmit, loading, buttonLabel = "Buscar" }) {
       return (
         <form className="search" onSubmit={onSubmit}>
-          <input value={query} onChange={event => setQuery(event.target.value)} placeholder="Search by meaning, symptom, or job..." />
+          <input value={query} onChange={event => setQuery(event.target.value)} placeholder="Busca por significado, descripcion, categoria o contexto de venta..." />
           <select value={limit} onChange={event => setLimit(event.target.value)}>
             {[3, 6, 9, 12].map(value => <option key={value} value={value}>{value}</option>)}
           </select>
-          <button className="primary" disabled={loading}>{loading ? "Searching" : buttonLabel}</button>
+          <button className="primary" disabled={loading}>{loading ? "Buscando" : buttonLabel}</button>
         </form>
       );
+    }
+
+    function ProductSearchOptions({ semanticSensitivity, setSemanticSensitivity }) {
+      return (
+        <div className="search-options">
+          <label className="check">
+            Sensibilidad semantica
+            <select value={semanticSensitivity} onChange={event => setSemanticSensitivity(event.target.value)}>
+              <option value="strict">Estricta</option>
+              <option value="balanced">Balanceada</option>
+              <option value="broad">Amplia</option>
+            </select>
+          </label>
+        </div>
+      );
+    }
+
+    function statusLabel(value) {
+      return ({
+        idle: "inactivo",
+        queued: "en cola",
+        running: "en ejecucion",
+        complete: "completo",
+        failed: "fallido",
+      })[value] || value || "inactivo";
+    }
+
+    function sensitivityLabel(value) {
+      return ({
+        strict: "estricta",
+        balanced: "balanceada",
+        broad: "amplia",
+      })[value] || value;
     }
 
     function ResultCard({ part, details = false }) {
@@ -434,8 +327,32 @@ HTML = """<!doctype html>
           </header>
           <span className="category">{part.category}</span>
           <p className="desc">{part.description}</p>
-          {details && <VectorPreview label="Row vector" vector={part.embedding || []} />}
+          {details && <VectorPreview label="Vector de fila" vector={part.embedding || []} />}
           <div className="price">${part.unit_price.toFixed(2)}</div>
+        </article>
+      );
+    }
+
+    function SalesCard({ sale }) {
+      return (
+        <article className="card">
+          <header>
+            <div>
+              <div className="name">{sale.product_name}</div>
+              <div className="part">{sale.sale_code} - {sale.sale_date} - {sale.part_number}</div>
+            </div>
+            <div className="distance">{sale.distance.toFixed(4)}</div>
+          </header>
+          <span className="category">{sale.category}</span>
+          <dl className="kv">
+            <dt>Fuente</dt><dd>{sale.store_location}</dd>
+            <dt>Categoria</dt><dd>{sale.customer_segment}</dd>
+            <dt>Canal</dt><dd>{sale.channel}</dd>
+            <dt>Subcategoria</dt><dd>{sale.occasion}</dd>
+            <dt>Cantidad</dt><dd>{sale.quantity}</dd>
+            <dt>Total</dt><dd>${sale.sale_total.toFixed(2)}</dd>
+          </dl>
+          <p className="desc">{sale.sale_context}</p>
         </article>
       );
     }
@@ -446,11 +363,11 @@ HTML = """<!doctype html>
       const suffix = expanded || vector.length <= 32 ? "" : " ...";
       return (
         <div>
-          <div className="part">{label}: {vector.length} values</div>
+          <div className="part">{label}: {vector.length} valores</div>
           <div className="vector">[{values.join(", ")}{suffix}]</div>
           {vector.length > 32 && (
             <button className="vector-toggle" onClick={() => setExpanded(!expanded)}>
-              {expanded ? "Collapse vector" : "Show full vector"}
+              {expanded ? "Contraer vector" : "Mostrar vector completo"}
             </button>
           )}
         </div>
@@ -462,12 +379,12 @@ HTML = """<!doctype html>
       return (
         <div className="notice">
           <div>
-            <strong>Sample data is not installed.</strong>
+            <strong>Los datos de muestra no estan instalados.</strong>
             <div className="meta">
-              {health ? `${health.part_count || 0} of ${health.target_count || 1000} rows are indexed.` : "Table status is unknown."}
+              {health ? `${(health.part_count || 0) + (health.sale_count || 0)} de ${health.target_count || 1316} filas indexadas.` : "No se conoce el estado de las tablas."}
             </div>
           </div>
-          <button className="primary" onClick={() => startInstall(false)}>Install Now</button>
+          <button className="primary" onClick={() => startInstall(false)}>Instalar ahora</button>
         </div>
       );
     }
@@ -476,22 +393,22 @@ HTML = """<!doctype html>
       const pct = Math.max(0, Math.min(100, Math.round((value / target) * 100)));
       return (
         <div>
-          <div className="part">{label}: {value} of {target} ({pct}%)</div>
+          <div className="part">{label}: {value} de {target} ({pct}%)</div>
           <div className="progress-wrap"><div className="progress-bar" style={{ width: pct + "%" }} /></div>
         </div>
       );
     }
 
     function Progress({ status }) {
-      const target = status?.target_count || 1000;
+      const target = status?.target_count || 1316;
       const rows = status?.rows_inserted || 0;
       const embeddings = status?.embeddings_generated || 0;
       return (
         <div>
-          <ProgressBar label="Embeddings generated" value={embeddings} target={target} />
-          <ProgressBar label="Rows inserted" value={rows} target={target} />
+          <ProgressBar label="Embeddings generados" value={embeddings} target={target} />
+          <ProgressBar label="Filas insertadas" value={rows} target={target} />
           <div className="meta">
-            {status?.step || "idle"}{status?.elapsed_seconds != null ? `, ${status.elapsed_seconds}s elapsed` : ""}
+            {statusLabel(status?.step)}{status?.elapsed_seconds != null ? `, ${status.elapsed_seconds}s transcurridos` : ""}
           </div>
         </div>
       );
@@ -499,23 +416,32 @@ HTML = """<!doctype html>
 
     function App() {
       const [activeTab, setActiveTab] = useState("search");
-      const [query, setQuery] = useState("quiet brake pads for front wheels");
+      const [query, setQuery] = useState("tablet para clases");
       const [limit, setLimit] = useState("6");
+      const [semanticSensitivity, setSemanticSensitivity] = useState("balanced");
       const [results, setResults] = useState([]);
+      const [salesQuery, setSalesQuery] = useState("ventas de electronicos para clases y entretenimiento");
+      const [salesResults, setSalesResults] = useState([]);
       const [detailsPayload, setDetailsPayload] = useState(null);
       const [health, setHealth] = useState(null);
       const [installStatus, setInstallStatus] = useState(null);
       const [loading, setLoading] = useState(false);
+      const [salesLoading, setSalesLoading] = useState(false);
       const [detailsLoading, setDetailsLoading] = useState(false);
       const [error, setError] = useState("");
 
       const installRunning = installStatus?.status === "queued" || installStatus?.status === "running";
+      const sensitivityDistance = {
+        strict: 0.55,
+        balanced: 0.58,
+        broad: 0.65,
+      }[semanticSensitivity] || 0.58;
 
       async function loadHealth() {
         const response = await fetch("/api/health");
         const payload = await response.json();
         setHealth(payload);
-        if (!response.ok || payload.ok === false) throw new Error(payload.error || "Health check failed");
+        if (!response.ok || payload.ok === false) throw new Error(payload.error || "Fallo la verificacion de estado");
         return payload;
       }
 
@@ -537,10 +463,15 @@ HTML = """<!doctype html>
           const response = await fetch("/api/search", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ query, limit: Number(limit) }),
+            body: JSON.stringify({
+              query,
+              limit: Number(limit),
+              mode: "vector",
+              max_distance: sensitivityDistance,
+            }),
           });
           const payload = await response.json();
-          if (!response.ok) throw new Error(payload.error || "Search failed");
+          if (!response.ok) throw new Error(payload.error || "Fallo la busqueda");
           setResults(payload.results);
         } catch (err) {
           setError(err.message);
@@ -558,10 +489,16 @@ HTML = """<!doctype html>
           const response = await fetch("/api/search", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ query, limit: Number(limit), include_vectors: true }),
+            body: JSON.stringify({
+              query,
+              limit: Number(limit),
+              include_vectors: true,
+              mode: "vector",
+              max_distance: sensitivityDistance,
+            }),
           });
           const payload = await response.json();
-          if (!response.ok) throw new Error(payload.error || "Details search failed");
+          if (!response.ok) throw new Error(payload.error || "Fallo la busqueda de detalles");
           setDetailsPayload(payload);
         } catch (err) {
           setError(err.message);
@@ -571,8 +508,29 @@ HTML = """<!doctype html>
         }
       }
 
+      async function salesSearch(event) {
+        event?.preventDefault();
+        setSalesLoading(true);
+        setError("");
+        try {
+          const response = await fetch("/api/sales/search", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ query: salesQuery, limit: Number(limit) }),
+          });
+          const payload = await response.json();
+          if (!response.ok) throw new Error(payload.error || "Fallo la busqueda de ventas");
+          setSalesResults(payload.results);
+        } catch (err) {
+          setError(err.message);
+          setSalesResults([]);
+        } finally {
+          setSalesLoading(false);
+        }
+      }
+
       async function startInstall(reset) {
-        if (reset && !window.confirm("Reinstalling drops and recreates AUTOMOTIVE_PARTS. Continue?")) return;
+        if (reset && !window.confirm("Reinstalar elimina y recrea PRODUCTS y PRODUCT_SALES. Continuar?")) return;
         setActiveTab("install");
         setError("");
         try {
@@ -582,7 +540,7 @@ HTML = """<!doctype html>
             body: JSON.stringify({ reset }),
           });
           const payload = await response.json();
-          if (!response.ok) throw new Error(payload.error || "Install failed to start");
+          if (!response.ok) throw new Error(payload.error || "No se pudo iniciar la instalacion");
           setInstallStatus(payload);
           pollInstallStatus();
         } catch (err) {
@@ -593,6 +551,11 @@ HTML = """<!doctype html>
       function useExample(value) {
         setQuery(value);
         setActiveTab("search");
+      }
+
+      function useSalesExample(value) {
+        setSalesQuery(value);
+        setActiveTab("sales");
       }
 
       useEffect(() => {
@@ -620,7 +583,28 @@ from (
         description,
         unit_price,
         vector_distance(embedding, :query_vector, cosine) as distance
-    from automotive_parts
+    from products
+    where :max_distance >= 999
+       or vector_distance(embedding, :query_vector, cosine) <= :max_distance
+    order by distance
+)
+where rownum <= :result_limit`;
+
+      const salesSqlText = `select *
+from (
+    select
+        s.sale_code,
+        s.sale_date,
+        s.store_location,
+        s.customer_segment,
+        s.channel,
+        s.occasion,
+        s.sale_total,
+        p.name as product_name,
+        p.category,
+        vector_distance(s.embedding, :query_vector, cosine) as distance
+    from product_sales s
+    join products p on p.id = s.product_id
     order by distance
 )
 where rownum <= :result_limit`;
@@ -629,20 +613,21 @@ where rownum <= :result_limit`;
         <main className="shell">
           <section className="topbar">
             <div>
-              <h1>Automotive Parts Vector Search</h1>
+              <h1>Busqueda de Productos usando Vectores</h1>
               <p className="meta">
-                Oracle VECTOR search using {health?.model || "all-MiniLM-L6-v2"} embeddings
+                Busqueda por vectores sobre productos y ventas usando el modelo local.
               </p>
             </div>
             <div className="pill">
-              {health ? `${health.part_count || 0}/${health.target_count || 1000} rows indexed` : "Checking index"}
+              {health ? `${(health.part_count || 0) + (health.sale_count || 0)}/${health.target_count || 1316} filas indexadas` : "Revisando indice"}
             </div>
           </section>
 
-          <nav className="tabs" aria-label="App sections">
-            <TabButton id="search" activeTab={activeTab} setActiveTab={setActiveTab}>Search</TabButton>
-            <TabButton id="install" activeTab={activeTab} setActiveTab={setActiveTab}>Install/Reinstall</TabButton>
-            <TabButton id="details" activeTab={activeTab} setActiveTab={setActiveTab}>Details</TabButton>
+          <nav className="tabs" aria-label="Secciones de la aplicacion">
+            <TabButton id="search" activeTab={activeTab} setActiveTab={setActiveTab}>Buscar</TabButton>
+            <TabButton id="sales" activeTab={activeTab} setActiveTab={setActiveTab}>Ventas</TabButton>
+            <TabButton id="install" activeTab={activeTab} setActiveTab={setActiveTab}>Instalar/Reinstalar</TabButton>
+            <TabButton id="details" activeTab={activeTab} setActiveTab={setActiveTab}>Detalles</TabButton>
           </nav>
 
           {error && <div className="notice"><div><strong>Error</strong><div className="meta">{error}</div></div></div>}
@@ -651,45 +636,77 @@ where rownum <= :result_limit`;
             <section className="panel">
               <InstallNotice health={health} startInstall={startInstall} />
               <SearchForm query={query} setQuery={setQuery} limit={limit} setLimit={setLimit} onSubmit={search} loading={loading || !health?.installed} />
+              <ProductSearchOptions semanticSensitivity={semanticSensitivity} setSemanticSensitivity={setSemanticSensitivity} />
               <div className="toolbar">
                 {EXAMPLES.map(example => <button key={example} className="secondary" onClick={() => useExample(example)}>{example}</button>)}
               </div>
-              <div className="status">{results.length ? `${results.length} nearest parts by cosine distance` : ""}</div>
+              <div className="status">{results.length ? `${results.length} productos con busqueda vectorial y sensibilidad ${sensitivityLabel(semanticSensitivity)}` : ""}</div>
               <section className="grid">
                 {results.map(part => <ResultCard key={part.id} part={part} />)}
               </section>
             </section>
           )}
 
+          {activeTab === "sales" && (
+            <section className="panel">
+              <InstallNotice health={health} startInstall={startInstall} />
+              <SearchForm query={salesQuery} setQuery={setSalesQuery} limit={limit} setLimit={setLimit} onSubmit={salesSearch} loading={salesLoading || !health?.installed} buttonLabel="Buscar ventas" />
+              <div className="toolbar">
+                {SALES_EXAMPLES.map(example => <button key={example} className="secondary" onClick={() => useSalesExample(example)}>{example}</button>)}
+              </div>
+              <div className="details-layout">
+                <div>
+                  <div className="status">{salesResults.length ? `${salesResults.length} contextos de venta mas cercanos por distancia coseno` : ""}</div>
+                  <section className="grid">
+                    {salesResults.map(sale => <SalesCard key={sale.id} sale={sale} />)}
+                  </section>
+                </div>
+                <aside>
+                  <div className="card">
+                    <h3>Datos de ventas</h3>
+                    <dl className="kv">
+                      <dt>Tabla ventas</dt><dd>{health?.sales_table_name || "PRODUCT_SALES"}</dd>
+                      <dt>Filas ventas</dt><dd>{health ? `${health.sale_count || 0} de ${health.sales_target_count || 1200}` : "Desconocido"}</dd>
+                      <dt>Productos</dt><dd>{health ? `${health.part_count || 0} de ${health.product_target_count || 116}` : "Desconocido"}</dd>
+                    </dl>
+                  </div>
+                  <pre className="sql">{salesSqlText}</pre>
+                </aside>
+              </div>
+            </section>
+          )}
+
           {activeTab === "install" && (
             <section className="panel install-layout">
               <div className="card">
-                <h2>Install/Reinstall Data</h2>
+                <h2>Instalar/Reinstalar datos</h2>
                 <p className="desc">
-                  Create the demo table, generate local embeddings, and seed at least 1,000 automotive parts.
-                  Reinstall drops and rebuilds only the demo table.
+                  Crea las tablas de demo, genera embeddings locales e inserta exactamente los productos y ventas de ventas_productos_realistas_1200.csv.
+                  Reinstalar elimina y reconstruye solo las tablas de demo.
                 </p>
                 <div className="toolbar">
-                  <button className="primary" disabled={installRunning} onClick={() => startInstall(false)}>Install Data</button>
-                  <button className="danger" disabled={installRunning} onClick={() => startInstall(true)}>Reinstall Data</button>
+                  <button className="primary" disabled={installRunning} onClick={() => startInstall(false)}>Instalar datos</button>
+                  <button className="danger" disabled={installRunning} onClick={() => startInstall(true)}>Reinstalar datos</button>
                 </div>
                 {installStatus && (
                   <div>
                     <Progress status={installStatus} />
-                    <p className="meta">{installStatus.message || installStatus.status}</p>
+                    <p className="meta">{installStatus.message || statusLabel(installStatus.status)}</p>
                   </div>
                 )}
               </div>
               <aside className="card">
-                <h3>Status</h3>
+                <h3>Estado</h3>
                 <dl className="kv">
-                  <dt>Table</dt><dd>{health?.table_name || "AUTOMOTIVE_PARTS"}</dd>
-                  <dt>State</dt><dd>{health?.installed ? "Installed" : "Not installed"}</dd>
-                  <dt>Rows</dt><dd>{health ? `${health.part_count || 0} of ${health.target_count || 1000}` : "Unknown"}</dd>
-                  <dt>Job</dt><dd>{installStatus?.status || "idle"}</dd>
-                  <dt>Step</dt><dd>{installStatus?.step || "idle"}</dd>
-                  <dt>Vectorized</dt><dd>{installStatus?.embeddings_generated || 0}</dd>
-                  <dt>Elapsed</dt><dd>{installStatus?.elapsed_seconds != null ? `${installStatus.elapsed_seconds}s` : "0s"}</dd>
+                  <dt>Tabla</dt><dd>{health?.table_name || "PRODUCTS"}</dd>
+                  <dt>Tabla ventas</dt><dd>{health?.sales_table_name || "PRODUCT_SALES"}</dd>
+                  <dt>Estado</dt><dd>{health?.installed ? "Instalado" : "No instalado"}</dd>
+                  <dt>Productos</dt><dd>{health ? `${health.part_count || 0} de ${health.product_target_count || 116}` : "Desconocido"}</dd>
+                  <dt>Ventas</dt><dd>{health ? `${health.sale_count || 0} de ${health.sales_target_count || 1200}` : "Desconocido"}</dd>
+                  <dt>Trabajo</dt><dd>{statusLabel(installStatus?.status)}</dd>
+                  <dt>Paso</dt><dd>{statusLabel(installStatus?.step)}</dd>
+                  <dt>Vectorizado</dt><dd>{installStatus?.embeddings_generated || 0}</dd>
+                  <dt>Tiempo</dt><dd>{installStatus?.elapsed_seconds != null ? `${installStatus.elapsed_seconds}s` : "0s"}</dd>
                 </dl>
               </aside>
             </section>
@@ -700,15 +717,16 @@ where rownum <= :result_limit`;
               <InstallNotice health={health} startInstall={startInstall} />
               <div className="details-layout">
                 <div>
-                  <SearchForm query={query} setQuery={setQuery} limit={limit} setLimit={setLimit} onSubmit={detailsSearch} loading={detailsLoading || !health?.installed} buttonLabel="Inspect" />
+                  <SearchForm query={query} setQuery={setQuery} limit={limit} setLimit={setLimit} onSubmit={detailsSearch} loading={detailsLoading || !health?.installed} buttonLabel="Inspeccionar" />
+                  <ProductSearchOptions semanticSensitivity={semanticSensitivity} setSemanticSensitivity={setSemanticSensitivity} />
                   {detailsPayload?.query_vector && (
                     <div className="card">
-                      <h3>Query Vector</h3>
+                      <h3>Vector de consulta</h3>
                       <p className="desc">
-                        Lower cosine distance means the returned row is closer to this query embedding.
-                        Vectors are normalized, quantized, and stored as VECTOR({detailsPayload.embedding_dims}, {detailsPayload.embedding_vector_type}).
+                        Una distancia coseno menor significa que la fila esta mas cerca del embedding de la consulta.
+                        Los vectores se normalizan, cuantizan y almacenan como VECTOR({detailsPayload.embedding_dims}, {detailsPayload.embedding_vector_type}).
                       </p>
-                      <VectorPreview label="Query vector" vector={detailsPayload.query_vector} />
+                      <VectorPreview label="Vector de consulta" vector={detailsPayload.query_vector} />
                     </div>
                   )}
                   <section className="grid" style={{ marginTop: "12px" }}>
@@ -717,12 +735,13 @@ where rownum <= :result_limit`;
                 </div>
                 <aside>
                   <div className="card">
-                    <h3>Dataset</h3>
+                    <h3>Conjunto de datos</h3>
                     <dl className="kv">
-                      <dt>Model</dt><dd>{health?.model || "all-MiniLM-L6-v2"}</dd>
-                      <dt>Dimensions</dt><dd>{health?.embedding_dims || 384}</dd>
-                      <dt>Vector type</dt><dd>{health?.embedding_vector_type || "int8"}</dd>
-                      <dt>Rows</dt><dd>{health ? `${health.part_count || 0}` : "Unknown"}</dd>
+                      <dt>Modelo</dt><dd>{health?.model || "all-MiniLM-L6-v2"}</dd>
+                      <dt>Dimensiones</dt><dd>{health?.embedding_dims || 384}</dd>
+                      <dt>Tipo vector</dt><dd>{health?.embedding_vector_type || "int8"}</dd>
+                      <dt>Productos</dt><dd>{health ? `${health.part_count || 0}` : "Desconocido"}</dd>
+                      <dt>Ventas</dt><dd>{health ? `${health.sale_count || 0}` : "Desconocido"}</dd>
                     </dl>
                   </div>
                   <pre className="sql">{sqlText}</pre>
@@ -745,13 +764,19 @@ def get_connection() -> oracledb.Connection:
     missing = [name for name, value in (
         ("ORACLE_USER", USERNAME), ("ORACLE_PASSWORD", PASSWORD), ("ORACLE_DSN", DSN)) if not value]
     if missing:
-        raise RuntimeError(f"Missing required environment variable(s): {
+        raise RuntimeError(f"Faltan variables de entorno requeridas: {
                            ', '.join(missing)}")
     return oracledb.connect(user=USERNAME, password=PASSWORD, dsn=DSN)
 
 
 def embedding_text(part: dict[str, Any]) -> str:
-    return f"{part['name']}. Category: {part['category']}. Description: {part['description']}"
+    if part.get("embedding_source"):
+        return str(part["embedding_source"])
+    return f"{part['name']}. Categoria: {part['category']}. Descripcion: {part['description']}"
+
+
+def sales_embedding_text(sale: dict[str, Any]) -> str:
+    return sale["sale_context"]
 
 
 class Embedder:
@@ -811,7 +836,9 @@ def execute_ddl(cursor: oracledb.Cursor, ddl: str, ignored_errors: tuple[str, ..
 
 def reset_schema(connection: oracledb.Connection) -> None:
     with connection.cursor() as cursor:
+        execute_ddl(cursor, f"drop table {SALES_TABLE_NAME} purge", ("ORA-00942",))
         execute_ddl(cursor, f"drop table {TABLE_NAME} purge", ("ORA-00942",))
+        execute_ddl(cursor, "drop table TAPATIO_PRODUCTS purge", ("ORA-00942",))
     connection.commit()
 
 
@@ -832,14 +859,36 @@ def ensure_schema(connection: oracledb.Connection) -> None:
             """,
             ("ORA-00955",),
         )
+        execute_ddl(
+            cursor,
+            f"""
+            create table {SALES_TABLE_NAME} (
+                id number generated by default on null as identity primary key,
+                sale_code varchar2(40) not null unique,
+                product_id number not null references {TABLE_NAME}(id),
+                sale_date date not null,
+                store_location varchar2(160) not null,
+                customer_segment varchar2(80) not null,
+                channel varchar2(80) not null,
+                occasion varchar2(120) not null,
+                quantity number(8) not null,
+                unit_price number(10, 2) not null,
+                sale_total number(12, 2) not null,
+                customer_note varchar2(500) not null,
+                sale_context varchar2(1200) not null,
+                embedding vector({EMBEDDING_DIMS}, {EMBEDDING_VECTOR_TYPE}) not null
+            )
+            """,
+            ("ORA-00955",),
+        )
     connection.commit()
 
 
-def table_exists(connection: oracledb.Connection) -> bool:
+def table_exists(connection: oracledb.Connection, table_name: str = TABLE_NAME) -> bool:
     with connection.cursor() as cursor:
         cursor.execute(
             "select count(*) from user_tables where table_name = :table_name",
-            table_name=TABLE_NAME.upper(),
+            table_name=table_name.upper(),
         )
         return int(cursor.fetchone()[0]) > 0
 
@@ -878,39 +927,144 @@ def seed_parts(connection: oracledb.Connection, progress: Callable[[str, int, in
         batch = parts[start: start + batch_size]
         if progress:
             progress(
-                "generating embeddings",
+                "generando embeddings",
                 embeddings_generated,
                 rows_inserted,
-                f"Vectorizing rows {start + 1}-{start + len(batch)}",
+                f"Vectorizando filas {start + 1}-{start + len(batch)}",
             )
         embeddings = embedder.encode_many(
             [embedding_text(part) for part in batch])
         embeddings_generated += len(embeddings)
         if progress:
             progress(
-                "generating embeddings",
+                "generando embeddings",
                 embeddings_generated,
                 rows_inserted,
-                f"Generated embeddings for {
-                    embeddings_generated} of {len(parts)} rows",
+                f"Embeddings generados para {
+                    embeddings_generated} de {len(parts)} filas",
             )
         rows = [
             {
-                **part,
+                "part_number": part["part_number"],
+                "name": part["name"],
+                "category": part["category"],
+                "description": part["description"],
+                "unit_price": part["unit_price"],
                 "embedding": embedding,
             }
             for part, embedding in zip(batch, embeddings)
         ]
         if progress:
-            progress("inserting rows", embeddings_generated, rows_inserted,
-                     f"Inserting rows {start + 1}-{start + len(batch)}")
+            progress("insertando filas", embeddings_generated, rows_inserted,
+                     f"Insertando filas {start + 1}-{start + len(batch)}")
         with connection.cursor() as cursor:
             cursor.executemany(merge_sql, rows)
         connection.commit()
         rows_inserted += len(rows)
         if progress:
-            progress("inserting rows", embeddings_generated, rows_inserted,
-                     f"Inserted {rows_inserted} of {len(parts)} rows")
+            progress("insertando filas", embeddings_generated, rows_inserted,
+                     f"Insertadas {rows_inserted} de {len(parts)} filas")
+    return rows_inserted
+
+
+def seed_sales(
+    connection: oracledb.Connection,
+    products: list[dict[str, Any]],
+    progress: Callable[[str, int, int, str], None] | None = None,
+    base_count: int = 0,
+) -> int:
+    sales = build_sales_rows(products)
+    rows_inserted = 0
+    embeddings_generated = 0
+    batch_size = 64
+    merge_sql = f"""
+        merge into {SALES_TABLE_NAME} dest
+        using (
+            select
+                :sale_code sale_code,
+                (select id from {TABLE_NAME} where part_number = :part_number) product_id,
+                to_date(:sale_date, 'YYYY-MM-DD') sale_date,
+                :store_location store_location,
+                :customer_segment customer_segment,
+                :channel channel,
+                :occasion occasion,
+                :quantity quantity,
+                :unit_price unit_price,
+                :sale_total sale_total,
+                :customer_note customer_note,
+                :sale_context sale_context,
+                :embedding embedding
+            from dual
+        ) src
+        on (dest.sale_code = src.sale_code)
+        when matched then update set
+            dest.product_id = src.product_id,
+            dest.sale_date = src.sale_date,
+            dest.store_location = src.store_location,
+            dest.customer_segment = src.customer_segment,
+            dest.channel = src.channel,
+            dest.occasion = src.occasion,
+            dest.quantity = src.quantity,
+            dest.unit_price = src.unit_price,
+            dest.sale_total = src.sale_total,
+            dest.customer_note = src.customer_note,
+            dest.sale_context = src.sale_context,
+            dest.embedding = src.embedding
+        when not matched then insert (
+            sale_code, product_id, sale_date, store_location, customer_segment,
+            channel, occasion, quantity, unit_price, sale_total, customer_note,
+            sale_context, embedding
+        ) values (
+            src.sale_code, src.product_id, src.sale_date, src.store_location,
+            src.customer_segment, src.channel, src.occasion, src.quantity,
+            src.unit_price, src.sale_total, src.customer_note, src.sale_context,
+            src.embedding
+        )
+    """
+    for start in range(0, len(sales), batch_size):
+        batch = sales[start: start + batch_size]
+        if progress:
+            progress(
+                "generando embeddings de ventas",
+                base_count + embeddings_generated,
+                base_count + rows_inserted,
+                f"Vectorizando ventas {start + 1}-{start + len(batch)}",
+            )
+        embeddings = embedder.encode_many(
+            [sales_embedding_text(sale) for sale in batch])
+        embeddings_generated += len(embeddings)
+        if progress:
+            progress(
+                "generando embeddings de ventas",
+                base_count + embeddings_generated,
+                base_count + rows_inserted,
+                f"Embeddings de ventas generados para {embeddings_generated} de {len(sales)} filas",
+            )
+        rows = [
+            {
+                **sale,
+                "embedding": embedding,
+            }
+            for sale, embedding in zip(batch, embeddings)
+        ]
+        if progress:
+            progress(
+                "insertando ventas",
+                base_count + embeddings_generated,
+                base_count + rows_inserted,
+                f"Insertando ventas {start + 1}-{start + len(batch)}",
+            )
+        with connection.cursor() as cursor:
+            cursor.executemany(merge_sql, rows)
+        connection.commit()
+        rows_inserted += len(rows)
+        if progress:
+            progress(
+                "insertando ventas",
+                base_count + embeddings_generated,
+                base_count + rows_inserted,
+                f"Insertadas {rows_inserted} de {len(sales)} filas de ventas",
+            )
     return rows_inserted
 
 
@@ -922,32 +1076,81 @@ def count_parts(connection: oracledb.Connection) -> int:
         return int(cursor.fetchone()[0])
 
 
-def search_parts(connection: oracledb.Connection, query: str, limit: int, include_vectors: bool = False) -> dict[str, Any]:
+def count_sales(connection: oracledb.Connection) -> int:
+    if not table_exists(connection, SALES_TABLE_NAME):
+        return 0
+    with connection.cursor() as cursor:
+        cursor.execute(f"select count(*) from {SALES_TABLE_NAME}")
+        return int(cursor.fetchone()[0])
+
+
+def search_parts(
+    connection: oracledb.Connection,
+    query: str,
+    limit: int,
+    include_vectors: bool = False,
+    mode: str = "vector",
+    max_distance: float | None = None,
+) -> dict[str, Any]:
     if not table_exists(connection) or count_parts(connection) < INVENTORY_TARGET:
         raise RuntimeError(
-            f"{TABLE_NAME} is not installed. Install data before searching.")
+            f"{TABLE_NAME} no estÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¡ instalada. Instala los datos antes de buscar.")
     vector = embedder.encode(query)
     embedding_select = ", embedding" if include_vectors else ""
+    search_mode = "hybrid" if mode == "hybrid" else "vector"
+    order_by = "lexical_score desc, distance" if search_mode == "hybrid" else "distance"
+    distance_filter = (
+        "ranked.distance <= :max_distance or ranked.lexical_score > 0"
+        if search_mode == "hybrid"
+        else "ranked.distance <= :max_distance"
+    )
+    max_distance_filter = max_distance if max_distance is not None else 999.0
     with connection.cursor() as cursor:
         cursor.execute(
             f"""
             select *
             from (
-                select
-                    id,
-                    part_number,
-                    name,
-                    category,
-                    description,
-                    unit_price,
-                    vector_distance(embedding, :query_vector, cosine) as distance
-                    {embedding_select}
-                from {TABLE_NAME}
-                order by distance
+                select ranked.*
+                from (
+                    select
+                        scored.id,
+                        scored.part_number,
+                        scored.name,
+                        scored.category,
+                        scored.description,
+                        scored.unit_price,
+                        scored.lexical_score,
+                        vector_distance(scored.embedding, :query_vector, cosine) as distance
+                        {embedding_select}
+                    from (
+                        select
+                            id,
+                            part_number,
+                            name,
+                            category,
+                            description,
+                            unit_price,
+                            embedding,
+                            case
+                                when lower(part_number) = :query_text then 100
+                                when lower(name) = :query_text then 95
+                                when instr(lower(part_number), :query_text) > 0 then 90
+                                when instr(lower(name), :query_text) > 0 then 80
+                                when instr(lower(description), :query_text) > 0 then 70
+                                when instr(lower(category), :query_text) > 0 then 60
+                                else 0
+                            end as lexical_score
+                        from {TABLE_NAME}
+                    ) scored
+                ) ranked
+                where (:max_distance >= 999 or {distance_filter})
+                order by {order_by}
             )
             where rownum <= :result_limit
             """,
             query_vector=vector,
+            query_text=query.lower(),
+            max_distance=max_distance_filter,
             result_limit=max(1, min(limit, 25)),
         )
         results = []
@@ -959,14 +1162,17 @@ def search_parts(connection: oracledb.Connection, query: str, limit: int, includ
                 "category": row[3],
                 "description": row[4],
                 "unit_price": float(row[5]),
-                "distance": float(row[6]),
+                "lexical_score": int(row[6]),
+                "distance": float(row[7]),
             }
             if include_vectors:
-                result["embedding"] = vector_to_json(row[7])
+                result["embedding"] = vector_to_json(row[8])
             results.append(result)
         payload = {
             "query": query,
-            "score_type": "cosine_distance",
+            "mode": search_mode,
+            "score_type": "hybrid_lexical_then_cosine" if search_mode == "hybrid" else "cosine_distance",
+            "max_distance": max_distance,
             "results": results,
         }
         if include_vectors:
@@ -976,27 +1182,111 @@ def search_parts(connection: oracledb.Connection, query: str, limit: int, includ
         return payload
 
 
+def search_sales(connection: oracledb.Connection, query: str, limit: int) -> dict[str, Any]:
+    if (
+        not table_exists(connection)
+        or not table_exists(connection, SALES_TABLE_NAME)
+        or count_parts(connection) < INVENTORY_TARGET
+        or count_sales(connection) < SALES_TARGET
+    ):
+        raise RuntimeError(
+            f"{TABLE_NAME} y {SALES_TABLE_NAME} no estan instaladas. Instala los datos antes de buscar ventas.")
+    vector = embedder.encode(query)
+    with connection.cursor() as cursor:
+        cursor.execute(
+            f"""
+            select *
+            from (
+                select
+                    s.id,
+                    s.sale_code,
+                    s.sale_date,
+                    s.store_location,
+                    s.customer_segment,
+                    s.channel,
+                    s.occasion,
+                    s.quantity,
+                    s.unit_price,
+                    s.sale_total,
+                    s.customer_note,
+                    s.sale_context,
+                    p.part_number,
+                    p.name,
+                    p.category,
+                    vector_distance(s.embedding, :query_vector, cosine) as distance
+                from {SALES_TABLE_NAME} s
+                join {TABLE_NAME} p on p.id = s.product_id
+                order by distance
+            )
+            where rownum <= :result_limit
+            """,
+            query_vector=vector,
+            result_limit=max(1, min(limit, 25)),
+        )
+        results = []
+        for row in cursor.fetchall():
+            results.append(
+                {
+                    "id": int(row[0]),
+                    "sale_code": row[1],
+                    "sale_date": row[2].strftime("%Y-%m-%d") if row[2] else None,
+                    "store_location": row[3],
+                    "customer_segment": row[4],
+                    "channel": row[5],
+                    "occasion": row[6],
+                    "quantity": int(row[7]),
+                    "unit_price": float(row[8]),
+                    "sale_total": float(row[9]),
+                    "customer_note": row[10],
+                    "sale_context": row[11],
+                    "part_number": row[12],
+                    "product_name": row[13],
+                    "category": row[14],
+                    "distance": float(row[15]),
+                }
+            )
+        return {
+            "query": query,
+            "score_type": "cosine_distance",
+            "results": results,
+        }
+
+
 def initialize_database(reset: bool) -> None:
     with get_connection() as connection:
         if reset:
             reset_schema(connection)
         ensure_schema(connection)
-        if not reset and count_parts(connection) >= INVENTORY_TARGET:
+        if not reset and count_parts(connection) >= INVENTORY_TARGET and count_sales(connection) >= SALES_TARGET:
             return
-        seed_parts(connection)
+        products = build_inventory_parts()
+        if count_parts(connection) < INVENTORY_TARGET:
+            seed_parts(connection)
+        if count_sales(connection) < SALES_TARGET:
+            seed_sales(connection, products, base_count=INVENTORY_TARGET)
 
 
 def health_payload(connection: oracledb.Connection) -> dict[str, Any]:
     part_count = count_parts(connection)
+    sale_count = count_sales(connection)
     return {
         "ok": True,
         "model": MODEL_NAME,
         "embedding_dims": EMBEDDING_DIMS,
         "embedding_vector_type": EMBEDDING_VECTOR_TYPE,
         "table_name": TABLE_NAME,
-        "installed": table_exists(connection) and part_count >= INVENTORY_TARGET,
+        "sales_table_name": SALES_TABLE_NAME,
+        "installed": (
+            table_exists(connection)
+            and table_exists(connection, SALES_TABLE_NAME)
+            and part_count >= INVENTORY_TARGET
+            and sale_count >= SALES_TARGET
+        ),
         "part_count": part_count,
-        "target_count": INVENTORY_TARGET,
+        "sale_count": sale_count,
+        "target_count": INSTALL_TARGET,
+        "product_target_count": INVENTORY_TARGET,
+        "sales_target_count": SALES_TARGET,
     }
 
 
@@ -1017,7 +1307,7 @@ def start_install_job(reset: bool) -> dict[str, Any]:
             "ok": False,
             "status": status.get("status"),
             "job_id": status.get("job_id"),
-            "error": "An install job is already running.",
+            "error": "Ya hay una instalacion en ejecucion.",
         }
 
     job_id = f"install-{time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:6]}"
@@ -1028,9 +1318,10 @@ def start_install_job(reset: bool) -> dict[str, Any]:
         step="queued",
         rows_inserted=0,
         embeddings_generated=0,
-        target_count=INVENTORY_TARGET,
+        target_count=INSTALL_TARGET,
         part_count=0,
-        message="Install job queued.",
+        sale_count=0,
+        message="Instalacion en cola.",
         error=None,
         reset=reset,
     )
@@ -1052,51 +1343,66 @@ def run_install_job(job_id: str, reset: bool) -> None:
             step=step,
             embeddings_generated=embeddings_generated,
             rows_inserted=rows_inserted,
-            target_count=INVENTORY_TARGET,
+            target_count=INSTALL_TARGET,
             elapsed_seconds=elapsed_seconds,
             message=message,
             reset=reset,
         )
 
     try:
-        progress("connecting", 0, 0, "Connecting to Oracle Database")
+        progress("conectando", 0, 0, "Conectando a Oracle Database")
         with get_connection() as connection:
             if reset:
-                progress("dropping table", 0, 0, f"Dropping {TABLE_NAME}")
+                progress("eliminando tablas", 0, 0,
+                         f"Eliminando {SALES_TABLE_NAME} y {TABLE_NAME}")
                 reset_schema(connection)
-            progress("creating table", 0, 0,
-                     f"Creating {TABLE_NAME} if needed")
+            progress("creando tablas", 0, 0,
+                     f"Creando {TABLE_NAME} y {SALES_TABLE_NAME} si hace falta")
             ensure_schema(connection)
-            current_count = count_parts(connection)
-            if not reset and current_count >= INVENTORY_TARGET:
+            current_product_count = count_parts(connection)
+            current_sale_count = count_sales(connection)
+            if (
+                not reset
+                and current_product_count >= INVENTORY_TARGET
+                and current_sale_count >= SALES_TARGET
+            ):
                 update_install_status(
                     ok=True,
                     job_id=job_id,
                     status="complete",
                     step="complete",
-                    embeddings_generated=current_count,
-                    rows_inserted=current_count,
-                    target_count=INVENTORY_TARGET,
-                    part_count=current_count,
+                    embeddings_generated=current_product_count + current_sale_count,
+                    rows_inserted=current_product_count + current_sale_count,
+                    target_count=INSTALL_TARGET,
+                    part_count=current_product_count,
+                    sale_count=current_sale_count,
                     elapsed_seconds=round(time.time() - started_at, 1),
-                    message=f"{TABLE_NAME} already has {current_count} rows.",
+                    message=f"{TABLE_NAME} y {SALES_TABLE_NAME} ya tienen filas de demo.",
                     reset=reset,
                     error=None,
                 )
                 return
-            seed_parts(connection, progress)
-            final_count = count_parts(connection)
+            products = build_inventory_parts()
+            if current_product_count < INVENTORY_TARGET:
+                seed_parts(connection, progress)
+            if count_sales(connection) < SALES_TARGET:
+                seed_sales(connection, products, progress,
+                           base_count=INVENTORY_TARGET)
+            final_product_count = count_parts(connection)
+            final_sale_count = count_sales(connection)
+            final_total = final_product_count + final_sale_count
             update_install_status(
                 ok=True,
                 job_id=job_id,
                 status="complete",
                 step="complete",
-                embeddings_generated=final_count,
-                rows_inserted=final_count,
-                target_count=INVENTORY_TARGET,
-                part_count=final_count,
+                embeddings_generated=final_total,
+                rows_inserted=final_total,
+                target_count=INSTALL_TARGET,
+                part_count=final_product_count,
+                sale_count=final_sale_count,
                 elapsed_seconds=round(time.time() - started_at, 1),
-                message=f"Installed {final_count} rows.",
+                message=f"Instalados {final_product_count} productos y {final_sale_count} filas de ventas.",
                 reset=reset,
                 error=None,
             )
@@ -1113,7 +1419,7 @@ def run_install_job(job_id: str, reset: bool) -> None:
 
 
 class RequestHandler(BaseHTTPRequestHandler):
-    server_version = "AutomotivePartsVectorSearch/1.0"
+    server_version = "CsvProductsVectorSearch/1.0"
 
     def log_message(self, format: str, *args: Any) -> None:
         sys.stderr.write("%s - - [%s] %s\n" % (self.address_string(),
@@ -1141,6 +1447,11 @@ class RequestHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def parse_optional_float(self, value: Any) -> float | None:
+        if value in (None, "", "null"):
+            return None
+        return float(value)
+
     def do_GET(self) -> None:
         parsed = urlparse(self.path)
         if parsed.path == "/":
@@ -1161,12 +1472,25 @@ class RequestHandler(BaseHTTPRequestHandler):
             params = parse_qs(parsed.query)
             query = params.get("q", [""])[0].strip()
             limit = int(params.get("limit", ["6"])[0])
+            mode = params.get("mode", ["vector"])[0]
+            max_distance = self.parse_optional_float(
+                params.get("max_distance", [None])[0])
             if not query:
                 self.send_json(
-                    {"error": "Missing q query parameter"}, HTTPStatus.BAD_REQUEST)
+                    {"error": "Falta el parametro q"}, HTTPStatus.BAD_REQUEST)
                 return
             self.handle_search(query, limit, include_vectors=params.get(
-                "include_vectors", ["false"])[0].lower() == "true")
+                "include_vectors", ["false"])[0].lower() == "true", mode=mode, max_distance=max_distance)
+            return
+        if parsed.path == "/api/sales/search":
+            params = parse_qs(parsed.query)
+            query = params.get("q", [""])[0].strip()
+            limit = int(params.get("limit", ["6"])[0])
+            if not query:
+                self.send_json(
+                    {"error": "Falta el parametro q"}, HTTPStatus.BAD_REQUEST)
+                return
+            self.handle_sales_search(query, limit)
             return
         self.send_error(HTTPStatus.NOT_FOUND)
 
@@ -1181,9 +1505,25 @@ class RequestHandler(BaseHTTPRequestHandler):
                 self.send_json(response, status)
             except json.JSONDecodeError:
                 self.send_json(
-                    {"ok": False, "error": "Invalid JSON"}, HTTPStatus.BAD_REQUEST)
+                    {"ok": False, "error": "JSON invalido"}, HTTPStatus.BAD_REQUEST)
             except Exception as exc:
                 self.send_json({"ok": False, "error": str(exc)},
+                               HTTPStatus.INTERNAL_SERVER_ERROR)
+            return
+        if path == "/api/sales/search":
+            try:
+                payload = self.read_json()
+                query = str(payload.get("query", "")).strip()
+                limit = int(payload.get("limit", 6))
+                if not query:
+                    self.send_json({"error": "Falta la consulta"},
+                                   HTTPStatus.BAD_REQUEST)
+                    return
+                self.handle_sales_search(query, limit)
+            except json.JSONDecodeError:
+                self.send_json({"error": "JSON invalido"}, HTTPStatus.BAD_REQUEST)
+            except Exception as exc:
+                self.send_json({"error": str(exc)},
                                HTTPStatus.INTERNAL_SERVER_ERROR)
             return
         if path != "/api/search":
@@ -1194,46 +1534,60 @@ class RequestHandler(BaseHTTPRequestHandler):
             query = str(payload.get("query", "")).strip()
             limit = int(payload.get("limit", 6))
             include_vectors = bool(payload.get("include_vectors", False))
+            mode = str(payload.get("mode", "vector"))
+            max_distance = self.parse_optional_float(
+                payload.get("max_distance"))
             if not query:
-                self.send_json({"error": "Missing query"},
+                self.send_json({"error": "Falta la consulta"},
                                HTTPStatus.BAD_REQUEST)
                 return
-            self.handle_search(query, limit, include_vectors)
+            self.handle_search(query, limit, include_vectors, mode, max_distance)
         except json.JSONDecodeError:
-            self.send_json({"error": "Invalid JSON"}, HTTPStatus.BAD_REQUEST)
+            self.send_json({"error": "JSON invalido"}, HTTPStatus.BAD_REQUEST)
         except Exception as exc:
             self.send_json({"error": str(exc)},
                            HTTPStatus.INTERNAL_SERVER_ERROR)
 
-    def handle_search(self, query: str, limit: int, include_vectors: bool = False) -> None:
+    def handle_search(
+        self,
+        query: str,
+        limit: int,
+        include_vectors: bool = False,
+        mode: str = "vector",
+        max_distance: float | None = None,
+    ) -> None:
         with get_connection() as connection:
             self.send_json(search_parts(
-                connection, query, limit, include_vectors))
+                connection, query, limit, include_vectors, mode, max_distance))
+
+    def handle_sales_search(self, query: str, limit: int) -> None:
+        with get_connection() as connection:
+            self.send_json(search_sales(connection, query, limit))
 
 
 def serve(host: str, port: int) -> None:
     server = ThreadingHTTPServer((host, port), RequestHandler)
-    print(f"Serving Automotive Parts Vector Search at http://{host}:{port}")
-    print("REST endpoints: GET /api/health, POST /api/search, POST /api/admin/install")
+    print(f"Sirviendo busqueda vectorial de productos en http://{host}:{port}")
+    print("REST endpoints: GET /api/health, POST /api/search, POST /api/sales/search, POST /api/admin/install")
     try:
         server.serve_forever()
     except KeyboardInterrupt:
-        print("\nStopping server")
+        print("\nDeteniendo servidor")
     finally:
         server.server_close()
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="Automotive parts vector search sample for Oracle Database 26ai.")
+        description="Demo de busqueda vectorial de productos y ventas para Oracle Database 26ai.")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8088)
     parser.add_argument("--reset", action="store_true",
-                        help="Drop and recreate the sample table before seeding.")
+                        help="Elimina y recrea las tablas de muestra antes de cargar datos.")
     parser.add_argument("--init-only", action="store_true",
-                        help="Create and seed the table, then exit.")
+                        help="Crea y carga las tablas, luego termina.")
     parser.add_argument("--auto-init", action="store_true",
-                        help="Create and seed the table before serving the web app.")
+                        help="Crea y carga las tablas antes de servir la aplicacion web.")
     args = parser.parse_args()
 
     try:
@@ -1241,13 +1595,13 @@ def main() -> int:
             initialize_database(reset=args.reset)
         if args.init_only:
             with get_connection() as connection:
-                print(f"Initialized {TABLE_NAME} with {
-                      count_parts(connection)} parts.")
+                print(f"{TABLE_NAME} inicializada con {
+                      count_parts(connection)} productos.")
             return 0
         serve(args.host, args.port)
         return 0
     except oracledb.Error as exc:
-        print(f"Oracle error: {exc}", file=sys.stderr)
+        print(f"Error de Oracle: {exc}", file=sys.stderr)
         return 1
     except Exception as exc:
         print(f"Error: {exc}", file=sys.stderr)

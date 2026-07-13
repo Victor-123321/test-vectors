@@ -6,3 +6,5 @@ __pycache__/
 torchinductor_*/
 .DS_Store
 *.log
+test-vectors/
+*.code-workspace
