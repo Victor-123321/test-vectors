@@ -1,35 +1,80 @@
-# FreeSQL Vector Demo: Car Parts Search
+# Demo FreeSQL Vector: busqueda semantica de productos y ventas
 
-This is a hands-on learning lab for Oracle Database 26ai vector search on [FreeSQL.com](https://freesql.com). It builds a small semantic search application for automotive parts inventory and shows the full flow from table creation to embedding generation to `VECTOR` similarity search.
+Este repositorio contiene una aplicacion practica para demostrar busqueda vectorial con Oracle Database 26ai en FreeSQL. La app carga un catalogo realista de productos desde `ventas_productos_realistas_1200.csv`, genera embeddings locales, los guarda en columnas `VECTOR(384, int8)` y permite consultar productos y ventas por significado.
 
-Use this demo to try the core pieces of an Oracle vector application:
+El objetivo es que el laboratorio funcione aun en redes donde Hugging Face esta bloqueado. Por eso el modelo de embeddings ya viene incluido en el repositorio dentro de `modelo_local/`.
 
-- create a table with a native `VECTOR(384, int8)` column
-- generate local embeddings from natural-language inventory text
-- store embeddings in Oracle Database 26ai
-- query with `vector_distance`
-- compare normal search results with the underlying query and row vectors
-- install or reset the sample data from the browser while watching vectorization progress
+## Que demuestra
 
-The Python app:
+- Creacion de tablas Oracle con columnas nativas `VECTOR(384, int8)`.
+- Carga de productos unicos desde un CSV de 1200 ventas.
+- Carga de 1200 filas de ventas para buscar contexto comercial.
+- Generacion local de embeddings con un modelo tipo Sentence Transformers.
+- Busqueda semantica con `vector_distance(..., cosine)`.
+- Filtro de sensibilidad semantica desde la interfaz.
+- Visualizacion de vectores de consulta y de filas en la pestana de detalles.
+- Instalacion inicial de datos de demo en Oracle FreeSQL.
 
-- creates an Oracle table with a `VECTOR(384, int8)` embedding column
-- generates 1,000 realistic car-part inventory rows
-- creates embeddings with `all-MiniLM-L6-v2`
-- stores the vectors in Oracle Database
-- exposes a REST API for vector search
-- serves a lightweight React UI from the same Python process
+## Estructura principal
 
-## Prerequisites
+```text
+app.py                              Aplicacion Python, API REST y UI web
+ventas_productos_realistas_1200.csv Dataset de productos y ventas
+modelo_local/                       Modelo local de embeddings incluido
+requirements.txt                    Dependencias Python
+.env.example                        Plantilla de conexion a Oracle FreeSQL
+```
 
-- Python 3.11 or newer
-- A FreeSQL.com account or another Oracle Database 26ai account that supports the `VECTOR` data type
-- Your database username and password
-- Network access to the FreeSQL service
+La app crea dos tablas de demo:
 
-## Setup
+- `PRODUCTS`: catalogo unico de productos detectados por SKU.
+- `PRODUCT_SALES`: ventas del CSV con contexto vectorizado por fila.
 
-Create a virtual environment and install dependencies:
+## Requisitos
+
+- Python 3.11 o superior.
+- Cuenta propia de FreeSQL.com o una base Oracle Database 26ai compatible con `VECTOR`.
+- Usuario, password y DSN de la base.
+- Acceso de red hacia la base de datos Oracle.
+
+No se requiere acceso a Hugging Face durante el laboratorio porque `modelo_local/` ya esta incluido.
+
+## Crear cuenta en FreeSQL
+
+Cada participante debe crear o usar su propia cuenta de FreeSQL para trabajar en su propio esquema y poder inicializar los datos sin afectar a otros.
+
+1. Abre `https://freesql.com/`.
+2. Crea una cuenta o inicia sesion.
+3. Localiza los datos de conexion de tu base Oracle 26ai.
+4. Conserva estos valores para el archivo `.env`:
+   - usuario
+   - password
+   - DSN o cadena de conexion
+
+El DSN suele tener una forma similar a esta:
+
+```bash
+ORACLE_DSN="(description=(address=(protocol=tcps)(port=2484)(host=db.freesql.com))(connect_data=(service_name=26ai_un3c1)))"
+```
+
+El `service_name` puede variar segun tu instancia de FreeSQL.
+
+## Descargar el repositorio
+
+```bash
+git clone https://github.com/Victor-123321/test-vectors.git
+cd test-vectors
+```
+
+Si ya tienes el repositorio:
+
+```bash
+git pull
+```
+
+## Preparar el ambiente Python
+
+En macOS/Linux:
 
 ```bash
 python -m venv .venv
@@ -37,107 +82,139 @@ source .venv/bin/activate
 python -m pip install -r requirements.txt
 ```
 
-Create your local environment file:
+En Windows PowerShell:
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install -r requirements.txt
+```
+
+## Configurar conexion a FreeSQL
+
+Copia la plantilla:
 
 ```bash
 cp .env.example .env
 ```
 
-Edit `.env` with your Oracle connection values:
+En Windows PowerShell:
+
+```powershell
+Copy-Item .env.example .env
+```
+
+Edita `.env` con tus credenciales:
 
 ```bash
-ORACLE_USER=your_freesql_username
-ORACLE_PASSWORD=your_freesql_password
+ORACLE_USER=tu_usuario_freesql
+ORACLE_PASSWORD=tu_password
 ORACLE_DSN="(description=(address=(protocol=tcps)(port=2484)(host=db.freesql.com))(connect_data=(service_name=26ai_un3c1)))"
 ```
 
-The sample DSN points at the FreeSQL.com Oracle Database 26ai service. Keep your actual username and password in `.env`; that file is ignored by git.
+El archivo `.env` esta ignorado por git. No subas credenciales al repositorio.
 
-## Initialize The Lab Table
+## Inicializar los datos
 
-Create and seed the `AUTOMOTIVE_PARTS` table:
+Cada participante inicializa los datos en su propia instancia de FreeSQL. Para crear o reconstruir las tablas `PRODUCTS` y `PRODUCT_SALES`:
 
 ```bash
 python app.py --reset --init-only
 ```
 
-The first run downloads the `all-MiniLM-L6-v2` model and generates embeddings for 1,000 parts. Later runs skip reseeding when the table already has the target inventory size.
+Este proceso:
 
-## Run The App
+1. Lee `ventas_productos_realistas_1200.csv`.
+2. Detecta los productos unicos por SKU.
+3. Elimina y recrea solo las tablas de demo en tu propio esquema.
+4. Crea embeddings para productos y ventas usando `modelo_local/`.
+5. Inserta los datos en Oracle.
+
+## Ejecutar la aplicacion
 
 ```bash
 python app.py --host 127.0.0.1 --port 8088
 ```
 
-The web app can search existing data, install the demo table when it is missing, or reinstall the demo table from the browser. If you want the app to initialize data before serving, run:
-
-```bash
-python app.py --auto-init --host 127.0.0.1 --port 8088
-```
-
-Open:
+Abre:
 
 ```text
 http://127.0.0.1:8088
 ```
 
-Try searches like:
+Si quieres que la app intente inicializar los datos antes de arrancar el servidor:
 
-- `Toyota Camry front brake pads quiet`
-- `2019 F-150 misfire rough idle coil`
-- `overheating coolant leak radiator`
-- `weak cabin airflow blower motor`
-- `wheel growl ABS sensor hub`
+```bash
+python app.py --auto-init --host 127.0.0.1 --port 8088
+```
 
-## REST API
+## Como probar la demo
 
-Health check:
+En la pestana **Buscar**, prueba consultas como:
+
+- `tablet para clases lectura y entretenimiento`
+- `mancuernas ajustables para entrenamiento en casa`
+- `cojines decorativos con fundas lavables`
+- `desodorante con proteccion de 48 horas`
+- `linterna recargable para campamento`
+
+Usa el selector **Sensibilidad semantica** para comparar:
+
+- **Estricta**: muestra resultados mas cercanos semanticamente.
+- **Balanceada**: punto medio recomendado para la demo.
+- **Amplia**: permite resultados mas lejanos para explorar similitud semantica.
+
+En la pestana **Ventas**, prueba consultas orientadas a contexto comercial:
+
+- `ventas de electronicos para clases y entretenimiento`
+- `productos deportivos vendidos en cantidad`
+- `articulos de hogar para decoracion`
+- `cuidado personal e higiene`
+- `productos de camping y emergencias`
+
+En la pestana **Detalles**, revisa el vector de consulta, los vectores de filas y el SQL base usado para explicar la mecanica a la audiencia.
+
+## API REST
+
+Estado general:
 
 ```bash
 curl http://127.0.0.1:8088/api/health
 ```
 
-Search with query parameters:
-
-```bash
-curl "http://127.0.0.1:8088/api/search?q=Toyota%20Camry%20front%20brake%20pads&limit=3"
-```
-
-Search with JSON:
+Buscar productos:
 
 ```bash
 curl -X POST http://127.0.0.1:8088/api/search \
   -H "Content-Type: application/json" \
-  -d '{"query":"2019 F-150 misfire rough idle coil","limit":5}'
+  -d '{"query":"tablet para clases lectura y entretenimiento","limit":5,"max_distance":0.58}'
 ```
 
-Start a browser-driven install or reinstall job:
+Buscar ventas:
+
+```bash
+curl -X POST http://127.0.0.1:8088/api/sales/search \
+  -H "Content-Type: application/json" \
+  -d '{"query":"ventas de electronicos para clases y entretenimiento","limit":5}'
+```
+
+Reinicializar datos desde la API:
 
 ```bash
 curl -X POST http://127.0.0.1:8088/api/admin/install \
   -H "Content-Type: application/json" \
-  -d '{"reset":false}'
+  -d '{"reset":true}'
 ```
 
-Check install progress:
+Consultar progreso de instalacion:
 
 ```bash
 curl http://127.0.0.1:8088/api/admin/install-status
 ```
 
-## Feature Spec
+## SQL principal
 
-See [docs/table-install-reinstall-spec.md](docs/table-install-reinstall-spec.md) for the web-app install/reinstall and vector-details design.
-
-## What To Notice
-
-The search uses semantic similarity, not keyword matching. A query like `rough idle weak spark` can find ignition coils even if the exact query text is not stored as a keyword field.
-
-Embeddings are generated by `all-MiniLM-L6-v2` and quantized to `int8` before storage. This keeps the lab small enough for constrained FreeSQL-style environments while still demonstrating Oracle vector search.
-
-The **Details** tab is intended for learning. It shows the generated query vector, returned row vectors, and cosine distance scores so you can connect the UI behavior to the SQL and stored vector data.
-
-The core SQL search pattern is:
+La busqueda de productos se basa en distancia coseno contra el embedding de la consulta:
 
 ```sql
 select *
@@ -150,16 +227,38 @@ from (
         description,
         unit_price,
         vector_distance(embedding, :query_vector, cosine) as distance
-    from automotive_parts
+    from products
+    where :max_distance >= 999
+       or vector_distance(embedding, :query_vector, cosine) <= :max_distance
     order by distance
 )
 where rownum <= :result_limit
 ```
 
-## Reset
+La busqueda de ventas usa el mismo patron, pero sobre `PRODUCT_SALES` y un `join` con `PRODUCTS` para mostrar el nombre y categoria del producto.
 
-To rebuild the table from scratch:
+## Notas para el facilitador
+
+- El demo busca por significado, no solamente por coincidencia exacta de palabras.
+- Los precios, fechas y cantidades siguen siendo datos relacionales; conviene filtrarlos con SQL tradicional cuando se requieran condiciones numericas.
+- Los embeddings se guardan como `int8` para mantener el laboratorio ligero.
+- Cada participante trabaja en su propio esquema de FreeSQL, por lo que las tablas de demo quedan aisladas por cuenta.
+- Si el CSV cambia, la app recalcula el numero esperado de productos y ventas al iniciar.
+
+## Solucion de problemas
+
+Si falta configuracion de Oracle, revisa que `.env` exista y tenga:
 
 ```bash
-python app.py --reset --init-only
+ORACLE_USER=...
+ORACLE_PASSWORD=...
+ORACLE_DSN=...
 ```
+
+Si el puerto esta ocupado, usa otro:
+
+```bash
+python app.py --host 127.0.0.1 --port 8090
+```
+
+Si aparece un error de red hacia la base, valida el DSN, las credenciales y que tu red permita la salida hacia FreeSQL por TCPS.

@@ -8,3 +8,9 @@ torchinductor_*/
 *.log
 test-vectors/
 *.code-workspace
+~$*.docx
+docs/*.backup.docx
+docs/live-lab-freesql-vector-demo*
+docs/guion-video-livelab-freesql-vector-demo.md
+scripts/
+modelo_real/
