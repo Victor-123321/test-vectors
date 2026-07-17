@@ -10,6 +10,7 @@ El objetivo es que el laboratorio funcione aun en redes donde Hugging Face esta 
 - Carga de productos unicos desde un CSV de 1200 ventas.
 - Carga de 1200 filas de ventas para buscar contexto comercial.
 - Generacion local de embeddings con un modelo tipo Sentence Transformers.
+- Comparacion entre busqueda literal con `INSTR` y busqueda vectorial semantica.
 - Busqueda semantica con `vector_distance(..., cosine)`.
 - Filtro de sensibilidad semantica desde la interfaz.
 - Visualizacion de vectores de consulta y de filas en la pestana de detalles.
@@ -38,6 +39,29 @@ La app crea dos tablas de demo:
 - Acceso de red hacia la base de datos Oracle.
 
 No se requiere acceso a Hugging Face durante el laboratorio porque `modelo_local/` ya esta incluido.
+
+Opcionalmente, si tienes internet disponible, puedes probar un modelo multilingue
+mas fuerte desde Hugging Face. Debe generar 384 dimensiones para ser compatible
+con `VECTOR(384, int8)`. Por ejemplo:
+
+```bash
+EMBEDDING_MODEL=sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2
+EMBEDDING_FALLBACK_MODEL=modelo_local
+```
+
+Con acceso normal a Hugging Face, la app descarga ese modelo automaticamente la
+primera vez que genera embeddings. Si ya descargaste el modelo una vez y necesitas
+trabajar sin acceso a Hugging Face, agrega:
+
+```bash
+EMBEDDING_LOCAL_FILES_ONLY=1
+```
+
+Esto evita que la app intente consultar Hugging Face de nuevo y usa el cache
+local normal de Hugging Face. Si quieres guardar ese cache dentro del proyecto,
+define `HF_HOME=.cache/huggingface` antes de descargar el modelo. Si el modelo no
+existe en cache, la app usa el fallback local. Cuando cambies de modelo, vuelve a
+inicializar la base para regenerar todos los embeddings.
 
 ## Crear cuenta en FreeSQL
 
@@ -130,6 +154,12 @@ Este proceso:
 4. Crea embeddings para productos y ventas usando `modelo_local/`.
 5. Inserta los datos en Oracle.
 
+La app enriquece el texto enviado al modelo con categoria, subcategoria, sinonimos e intenciones de busqueda en espanol. Si cambias el CSV o este texto de enriquecimiento, ejecuta de nuevo el comando con `--reset` para regenerar embeddings.
+
+Tambien debes regenerar embeddings si cambias `EMBEDDING_MODEL`, porque las
+distancias solo son comparables cuando los vectores fueron creados con el mismo
+modelo.
+
 ## Ejecutar la aplicacion
 
 ```bash
@@ -157,6 +187,11 @@ En la pestana **Buscar**, prueba consultas como:
 - `cojines decorativos con fundas lavables`
 - `desodorante con proteccion de 48 horas`
 - `linterna recargable para campamento`
+
+Usa el selector **Literal / Vectorial** para comparar:
+
+- **Literal**: busca coincidencias de texto con `INSTR`, parecido a un `LIKE`.
+- **Vectorial**: convierte la consulta en embedding y ordena por distancia coseno.
 
 Usa el selector **Sensibilidad semantica** para comparar:
 

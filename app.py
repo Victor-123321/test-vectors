@@ -8,6 +8,7 @@ import os
 import sys
 import threading
 import time
+import unicodedata
 import uuid
 from datetime import datetime
 from http import HTTPStatus
@@ -16,10 +17,6 @@ from typing import Any, Callable
 from urllib.parse import parse_qs, urlparse
 
 import oracledb
-
-os.environ.setdefault("HF_HOME", os.path.join(
-    os.path.dirname(__file__), ".cache", "huggingface"))
-os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
 
 
 def load_dotenv() -> None:
@@ -37,6 +34,8 @@ def load_dotenv() -> None:
 
 load_dotenv()
 
+os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
+
 USERNAME = os.environ.get("ORACLE_USER")
 PASSWORD = os.environ.get("ORACLE_PASSWORD")
 DSN = os.environ.get("ORACLE_DSN")
@@ -53,8 +52,20 @@ def load_csv_records() -> list[dict[str, str]]:
 CSV_RECORDS = load_csv_records()
 CSV_PRODUCT_COUNT = len({row["sku"] for row in CSV_RECORDS})
 CSV_SALES_COUNT = len(CSV_RECORDS)
+APP_VERSION = "2026-07-17-vector-demo-v2"
 
-MODEL_NAME = os.path.join(os.path.dirname(__file__), "modelo_local")
+
+def resolve_model_name(value: str) -> str:
+    local_path = os.path.join(os.path.dirname(__file__), value)
+    return local_path if os.path.exists(local_path) else value
+
+
+LOCAL_MODEL_NAME = os.path.join(os.path.dirname(__file__), "modelo_local")
+MODEL_NAME = resolve_model_name(os.environ.get("EMBEDDING_MODEL", LOCAL_MODEL_NAME))
+FALLBACK_MODEL_NAME = resolve_model_name(
+    os.environ.get("EMBEDDING_FALLBACK_MODEL", LOCAL_MODEL_NAME))
+EMBEDDING_LOCAL_FILES_ONLY = os.environ.get(
+    "EMBEDDING_LOCAL_FILES_ONLY", "").strip().lower() in {"1", "true", "yes", "on"}
 EMBEDDING_DIMS = 384
 EMBEDDING_VECTOR_TYPE = "int8"
 TABLE_NAME = "PRODUCTS"
@@ -75,6 +86,154 @@ INSTALL_STATUS: dict[str, Any] = {
 }
 
 
+# Controlled vocabulary used to enrich short product text before embedding.
+# Keep these terms domain-specific: generic words make unrelated products look
+# artificially close in vector space.
+
+CATEGORY_SEARCH_TERMS = {
+    "abarrotes": [
+        "despensa", "supermercado", "tienda", "comida", "alimento",
+        "producto basico", "hogar", "consumo diario",
+    ],
+    "belleza y cuidado personal": [
+        "cuidado personal", "higiene", "belleza", "rutina diaria",
+        "aseo", "cosmetico", "producto personal",
+    ],
+    "deportes": [
+        "ejercicio", "entrenamiento", "actividad fisica", "deporte",
+        "fitness", "aire libre", "equipo deportivo",
+    ],
+    "electronicos": [
+        "tecnologia", "dispositivo", "gadgets", "computo",
+        "escuela", "trabajo", "entretenimiento", "clases",
+    ],
+    "electrã³nicos": [
+        "tecnologia", "dispositivo", "gadgets", "computo",
+        "escuela", "trabajo", "entretenimiento", "clases",
+    ],
+    "hogar": [
+        "casa", "decoracion", "muebles", "cocina", "limpieza",
+        "home office", "organizacion", "uso domestico",
+    ],
+    "juguetes y bebe": [
+        "ninos", "infantil", "bebe", "juego", "regalo",
+        "familia", "aprendizaje", "entretenimiento infantil",
+    ],
+    "juguetes y bebã©": [
+        "ninos", "infantil", "bebe", "juego", "regalo",
+        "familia", "aprendizaje", "entretenimiento infantil",
+    ],
+    "ropa y calzado": [
+        "vestimenta", "moda", "ropa", "calzado", "accesorio",
+        "uso diario", "outfit", "comodidad",
+    ],
+}
+
+SUBCATEGORY_SEARCH_TERMS = {
+    "accesorios": ["complemento", "periferico", "pieza adicional", "uso diario"],
+    "bebe": ["bebe", "infantil", "cuidado de bebe", "familia"],
+    "cabello": ["pelo", "tratamiento capilar", "hidratacion", "cuidado del cabello"],
+    "chamarras": ["chaqueta", "abrigo", "frio", "lluvia", "ropa exterior"],
+    "ciclismo": ["bicicleta", "bike", "rodada", "guantes para bici"],
+    "cocina": ["preparar comida", "electrodomestico", "utensilio", "casa"],
+    "cuidado facial": ["cara", "piel", "skincare", "limpieza facial"],
+    "decoracion": ["decoracion", "cojines", "sala", "recamara", "ambiente del hogar"],
+    "fitness": ["pesas", "mancuernas", "gimnasio", "fuerza", "entrenar en casa"],
+    "futbol": ["balon", "cancha", "partido", "equipo deportivo"],
+    "higiene": ["limpieza personal", "desodorante", "proteccion", "uso diario"],
+    "juguetes didã¡cticos": ["didactico", "aprendizaje", "rompecabezas", "educativo"],
+    "maquillaje": ["cosmetico", "base", "rostro", "acabado natural"],
+    "montables": ["scooter", "patin", "juego exterior", "ninos"],
+    "muebles": ["escritorio", "mesa", "home office", "oficina en casa"],
+    "outdoor": ["campamento", "senderismo", "emergencias", "aire libre", "excursion"],
+    "pc": ["computadora", "gaming", "juegos", "gabinete", "equipo de computo"],
+    "smartphone": ["telefono", "celular", "llamadas", "mensajeria", "redes sociales"],
+    "tablet": ["tableta", "clases", "lectura", "escuela", "entretenimiento", "estudiar"],
+}
+
+
+def normalized_lookup(value: str) -> str:
+    # Normalize accents and common mojibake so CSV labels match the lookup maps.
+    clean = value.strip().lower()
+    try:
+        clean = clean.encode("latin1").decode("utf-8")
+    except UnicodeError:
+        pass
+    replacements = {
+        "ã¡": "a",
+        "ã©": "e",
+        "ã­": "i",
+        "ã³": "o",
+        "ãº": "u",
+        "ã±": "n",
+        "ã¼": "u",
+    }
+    for source, target in replacements.items():
+        clean = clean.replace(source, target)
+    clean = unicodedata.normalize("NFKD", clean)
+    return "".join(character for character in clean if not unicodedata.combining(character))
+
+
+def search_terms_for(category: str, subcategory: str, product_name: str, description: str) -> list[str]:
+    # Combine category intent, subcategory intent, and product-specific synonyms.
+    terms: list[str] = []
+    for source in (
+        CATEGORY_SEARCH_TERMS.get(normalized_lookup(category), []),
+        SUBCATEGORY_SEARCH_TERMS.get(normalized_lookup(subcategory), []),
+    ):
+        terms.extend(source)
+
+    combined = f"{product_name} {description}".lower()
+    keyword_terms = {
+        "tablet": ["clases en linea", "leer libros", "ver videos", "escuela"],
+        "tableta": ["tablet", "clases en linea", "lectura", "escuela"],
+        "clase": ["tablet", "tableta", "escuela", "estudiar", "lectura", "clases en linea"],
+        "clases": ["tablet", "tableta", "escuela", "estudiar", "lectura", "clases en linea"],
+        "escuela": ["tablet", "tableta", "clases", "estudiar", "lectura"],
+        "estudiar": ["tablet", "tableta", "clases", "escuela", "lectura"],
+        "lectura": ["tablet", "tableta", "leer libros", "escuela", "entretenimiento"],
+        "leer": ["tablet", "tableta", "lectura", "libros", "escuela"],
+        "linterna": ["luz portatil", "apagones", "camping", "emergencia"],
+        "mancuerna": ["pesas", "ejercicio de fuerza", "gimnasio en casa", "dumbbells", "home workout"],
+        "mancuernas": ["pesas", "ejercicio de fuerza", "gimnasio en casa", "dumbbells", "home workout"],
+        "entrenamiento": ["mancuernas", "pesas", "ejercicio", "fitness", "fuerza", "gimnasio en casa", "training", "workout", "home gym"],
+        "entrenar": ["mancuernas", "pesas", "ejercicio", "fitness", "fuerza", "gimnasio en casa", "training", "workout"],
+        "ejercicio": ["mancuernas", "pesas", "entrenamiento", "fitness", "fuerza", "gimnasio en casa", "exercise", "workout"],
+        "fitness": ["mancuernas", "pesas", "entrenamiento", "ejercicio de fuerza", "gimnasio en casa", "workout"],
+        "gimnasio": ["mancuernas", "pesas", "entrenamiento", "fitness", "fuerza", "home gym"],
+        "pesas": ["mancuernas", "entrenamiento", "ejercicio de fuerza", "fitness", "weights", "dumbbells"],
+        "cojin": ["cojin decorativo", "sillon", "sala", "comodidad"],
+        "desodorante": ["antitranspirante", "sudor", "olor corporal", "higiene diaria"],
+        "leche": ["lacteo", "desayuno", "bebida", "abarrotes"],
+        "frijol": ["despensa", "comida mexicana", "legumbre", "abarrotes"],
+        "mayonesa": ["aderezo", "sandwich", "cocina", "despensa"],
+    }
+    for keyword, keyword_values in keyword_terms.items():
+        if keyword in combined:
+            terms.extend(keyword_values)
+
+    deduped = []
+    seen = set()
+    for term in terms:
+        clean = term.strip()
+        if clean and clean not in seen:
+            deduped.append(clean)
+            seen.add(clean)
+    return deduped
+
+
+def semantic_query_text(query: str) -> str:
+    # Use the same enrichment strategy for user queries and stored rows.
+    # Literal search intentionally bypasses this function.
+    terms = search_terms_for("", "", query, query)
+    if not terms:
+        return query
+    return (
+        f"Consulta de busqueda: {query}. "
+        f"Terminos relacionados en espanol: {', '.join(terms)}. "
+        f"Intencion: encontrar productos por significado, uso, necesidad y sinonimos."
+    )
+
 
 def parse_csv_number(value: str) -> float:
     return float(value.replace(",", "").strip())
@@ -92,16 +251,27 @@ def product_description_from_csv(row: dict[str, str]) -> str:
 
 
 def product_embedding_text_from_csv(row: dict[str, str]) -> str:
+    # The embedding source is richer than the UI description. It includes search
+    # intent and synonyms so semantic search can match meaning, not only wording.
+    terms = search_terms_for(
+        row["categoria"],
+        row["subcategoria"],
+        row["producto"],
+        row["descripcion"],
+    )
     return (
         f"Producto: {row['producto']}. "
         f"SKU: {row['sku']}. "
         f"Categoria principal: {row['categoria']}. "
         f"Subcategoria especifica: {row['subcategoria']}. "
-        f"Descripcion del producto: {row['descripcion']}."
+        f"Descripcion del producto: {row['descripcion']}. "
+        f"Consultas relacionadas en espanol: {', '.join(terms)}. "
+        f"Intencion de busqueda: encontrar {row['producto']} por uso, necesidad, categoria, sinonimos y contexto de compra."
     )
 
 
 def build_inventory_parts() -> list[dict[str, Any]]:
+    # The CSV contains sales rows; PRODUCTS stores one catalog row per SKU.
     products_by_sku: dict[str, dict[str, Any]] = {}
     for row in CSV_RECORDS:
         sku = row["sku"].strip()
@@ -119,12 +289,15 @@ def build_inventory_parts() -> list[dict[str, Any]]:
 
 
 def build_sales_rows(products: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    # Each sale receives its own semantic context so Oracle can search commercial
+    # situations, not only product names.
     rows = []
     for index, row in enumerate(CSV_RECORDS):
         product_name = row["producto"].strip()
         category = row["categoria"].strip()
         subcategory = row["subcategoria"].strip()
         description = row["descripcion"].strip()
+        related_terms = search_terms_for(category, subcategory, product_name, description)
         quantity = int(parse_csv_number(row["cantidad_vendida"]))
         unit_price = parse_csv_number(row["precio_unitario"])
         sale_total = parse_csv_number(row["total_venta"])
@@ -132,6 +305,7 @@ def build_sales_rows(products: list[dict[str, Any]]) -> list[dict[str, Any]]:
         context = (
             f"Venta de {product_name}. Descripcion: {description}. "
             f"Categoria: {category}. Subcategoria: {subcategory}. "
+            f"Terminos relacionados: {', '.join(related_terms)}. "
             f"SKU: {row['sku'].strip()}. Cantidad vendida: {quantity}. "
             f"Precio unitario: {unit_price}. Total de venta: {sale_total}. "
             f"Fecha de venta: {sale_date}."
@@ -223,6 +397,10 @@ HTML = """<!doctype html>
     .install-layout { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 16px; align-items: start; }
     .toolbar { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 14px; }
     .search-options { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin: -4px 0 14px; }
+    .segmented { display: inline-flex; border: 1px solid #b8c4ce; border-radius: 8px; overflow: hidden; background: white; }
+    .segment { border: 0; border-right: 1px solid #d7dee5; background: white; padding: 9px 12px; color: #33424c; }
+    .segment:last-child { border-right: 0; }
+    .segment.active { background: #125e54; color: white; font-weight: 750; }
     .check { display: inline-flex; align-items: center; gap: 8px; color: #33424c; font-size: 14px; }
     .progress-wrap { margin: 12px 0 8px; height: 12px; border-radius: 999px; background: #dfe5eb; overflow: hidden; }
     .progress-bar { height: 100%; background: #2f7d32; transition: width .2s ease; }
@@ -235,8 +413,24 @@ HTML = """<!doctype html>
     }
     .vector {
       background: #f1f4f7; border: 1px solid #dbe2e8; border-radius: 8px; padding: 10px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-      font-size: 12px; line-height: 1.5; overflow-wrap: anywhere;
+      font-size: 12px; line-height: 1.55; overflow-wrap: anywhere; white-space: pre-wrap;
     }
+    .vector-chart {
+      border: 1px solid #dbe2e8; border-radius: 8px; background: #fbfcfd; padding: 10px; margin: 8px 0;
+    }
+    .vector-axis { height: 1px; background: #c7d1da; margin-top: 36px; }
+    .vector-bars {
+      display: grid; grid-template-columns: repeat(16, minmax(8px, 1fr)); gap: 4px;
+      align-items: center; min-height: 84px; margin-top: -42px;
+    }
+    .vector-slot { height: 84px; display: flex; align-items: center; justify-content: center; }
+    .vector-bar { width: 100%; max-width: 14px; min-height: 3px; border-radius: 4px; background: #125e54; opacity: .88; }
+    .vector-bar.positive { align-self: flex-start; margin-top: 42px; }
+    .vector-bar.negative { align-self: flex-end; margin-bottom: 42px; background: #8a3ffc; }
+    .vector-legend { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 8px; color: #52616b; font-size: 12px; }
+    .legend-item { display: inline-flex; align-items: center; gap: 5px; }
+    .legend-swatch { width: 10px; height: 10px; border-radius: 2px; background: #125e54; }
+    .legend-swatch.negative { background: #8a3ffc; }
     .vector-toggle { border: 0; background: transparent; color: #125e54; padding: 4px 0; font-weight: 700; }
     @media (max-width: 820px) {
       .topbar, .notice { display: block; }
@@ -267,32 +461,41 @@ HTML = """<!doctype html>
     ];
 
     function TabButton({ id, activeTab, setActiveTab, children }) {
-      return <button className={activeTab === id ? "tab active" : "tab"} onClick={() => setActiveTab(id)}>{children}</button>;
+      return <button type="button" className={activeTab === id ? "tab active" : "tab"} onClick={() => setActiveTab(id)}>{children}</button>;
     }
 
     function SearchForm({ query, setQuery, limit, setLimit, onSubmit, loading, buttonLabel = "Buscar" }) {
+      const disabled = loading || !query.trim();
       return (
         <form className="search" onSubmit={onSubmit}>
           <input value={query} onChange={event => setQuery(event.target.value)} placeholder="Busca por significado, descripcion, categoria o contexto de venta..." />
           <select value={limit} onChange={event => setLimit(event.target.value)}>
             {[3, 6, 9, 12].map(value => <option key={value} value={value}>{value}</option>)}
           </select>
-          <button className="primary" disabled={loading}>{loading ? "Buscando" : buttonLabel}</button>
+          <button type="submit" className="primary" disabled={disabled}>{loading ? "Buscando" : buttonLabel}</button>
         </form>
       );
     }
 
-    function ProductSearchOptions({ semanticSensitivity, setSemanticSensitivity }) {
+    function ProductSearchOptions({ searchMode, setSearchMode, semanticSensitivity, setSemanticSensitivity, showMode = true }) {
       return (
         <div className="search-options">
-          <label className="check">
-            Sensibilidad semantica
-            <select value={semanticSensitivity} onChange={event => setSemanticSensitivity(event.target.value)}>
-              <option value="strict">Estricta</option>
-              <option value="balanced">Balanceada</option>
-              <option value="broad">Amplia</option>
-            </select>
-          </label>
+          {showMode && (
+            <div className="segmented" aria-label="Modo de busqueda">
+              <button type="button" className={searchMode === "literal" ? "segment active" : "segment"} onClick={() => setSearchMode("literal")}>Literal</button>
+              <button type="button" className={searchMode === "vector" ? "segment active" : "segment"} onClick={() => setSearchMode("vector")}>Vectorial</button>
+            </div>
+          )}
+          {searchMode !== "literal" && (
+            <label className="check">
+              Sensibilidad semantica
+              <select value={semanticSensitivity} onChange={event => setSemanticSensitivity(event.target.value)}>
+                <option value="strict">Estricta</option>
+                <option value="balanced">Balanceada</option>
+                <option value="broad">Amplia</option>
+              </select>
+            </label>
+          )}
         </div>
       );
     }
@@ -315,7 +518,8 @@ HTML = """<!doctype html>
       })[value] || value;
     }
 
-    function ResultCard({ part, details = false }) {
+    function ResultCard({ part, details = false, scoreType = "cosine_distance" }) {
+      const scoreText = scoreType === "literal_match" ? `${part.lexical_score || 0} pts` : part.distance.toFixed(4);
       return (
         <article className="card">
           <header>
@@ -323,7 +527,7 @@ HTML = """<!doctype html>
               <div className="name">{part.name}</div>
               <div className="part">{part.part_number}</div>
             </div>
-            <div className="distance">{part.distance.toFixed(4)}</div>
+            <div className="distance">{scoreText}</div>
           </header>
           <span className="category">{part.category}</span>
           <p className="desc">{part.description}</p>
@@ -361,12 +565,39 @@ HTML = """<!doctype html>
       const [expanded, setExpanded] = useState(false);
       const values = expanded ? vector : vector.slice(0, 32);
       const suffix = expanded || vector.length <= 32 ? "" : " ...";
+      const bars = vector.slice(0, 32);
+      const vectorLines = [];
+      for (let index = 0; index < values.length; index += 12) {
+        vectorLines.push(values.slice(index, index + 12).join(", "));
+      }
+      const vectorText = `[${vectorLines.join(",\\n")}${suffix}]`;
       return (
         <div>
           <div className="part">{label}: {vector.length} valores</div>
-          <div className="vector">[{values.join(", ")}{suffix}]</div>
+          <div className="vector-chart">
+            <div className="vector-axis" />
+            <div className="vector-bars" aria-label={`${label} en barras`}>
+              {bars.map((value, index) => {
+                const magnitude = Math.abs(Number(value) || 0);
+                const normalized = Math.min(1, magnitude / 127);
+                const height = magnitude === 0 ? 2 : Math.max(3, normalized * 40);
+                const signClass = value < 0 ? "negative" : "positive";
+                return (
+                  <div key={index} className="vector-slot" title={`Dimension ${index + 1}: ${value}`}>
+                    <div className={`vector-bar ${signClass}`} style={{ height: `${height}px` }} />
+                  </div>
+                );
+              })}
+            </div>
+            <div className="vector-legend">
+              <span className="legend-item"><span className="legend-swatch" /> Valor positivo</span>
+              <span className="legend-item"><span className="legend-swatch negative" /> Valor negativo</span>
+              <span>Altura = magnitud del valor</span>
+            </div>
+          </div>
+          <div className="vector">{vectorText}</div>
           {vector.length > 32 && (
-            <button className="vector-toggle" onClick={() => setExpanded(!expanded)}>
+            <button type="button" className="vector-toggle" onClick={() => setExpanded(!expanded)}>
               {expanded ? "Contraer vector" : "Mostrar vector completo"}
             </button>
           )}
@@ -384,7 +615,7 @@ HTML = """<!doctype html>
               {health ? `${(health.part_count || 0) + (health.sale_count || 0)} de ${health.target_count || 1316} filas indexadas.` : "No se conoce el estado de las tablas."}
             </div>
           </div>
-          <button className="primary" onClick={() => startInstall(false)}>Instalar ahora</button>
+          <button type="button" className="primary" onClick={() => startInstall(false)}>Instalar ahora</button>
         </div>
       );
     }
@@ -416,11 +647,13 @@ HTML = """<!doctype html>
 
     function App() {
       const [activeTab, setActiveTab] = useState("search");
-      const [query, setQuery] = useState("tablet para clases");
+      const [query, setQuery] = useState("");
       const [limit, setLimit] = useState("6");
+      const [searchMode, setSearchMode] = useState("vector");
       const [semanticSensitivity, setSemanticSensitivity] = useState("balanced");
       const [results, setResults] = useState([]);
-      const [salesQuery, setSalesQuery] = useState("ventas de electronicos para clases y entretenimiento");
+      const [resultScoreType, setResultScoreType] = useState("cosine_distance");
+      const [salesQuery, setSalesQuery] = useState("");
       const [salesResults, setSalesResults] = useState([]);
       const [detailsPayload, setDetailsPayload] = useState(null);
       const [health, setHealth] = useState(null);
@@ -432,10 +665,10 @@ HTML = """<!doctype html>
 
       const installRunning = installStatus?.status === "queued" || installStatus?.status === "running";
       const sensitivityDistance = {
-        strict: 0.55,
-        balanced: 0.58,
-        broad: 0.65,
-      }[semanticSensitivity] || 0.58;
+        strict: 0.30,
+        balanced: 0.45,
+        broad: 0.58,
+      }[semanticSensitivity] || 0.45;
 
       async function loadHealth() {
         const response = await fetch("/api/health");
@@ -457,6 +690,7 @@ HTML = """<!doctype html>
 
       async function search(event) {
         event?.preventDefault();
+        if (!query.trim()) return;
         setLoading(true);
         setError("");
         try {
@@ -466,16 +700,18 @@ HTML = """<!doctype html>
             body: JSON.stringify({
               query,
               limit: Number(limit),
-              mode: "vector",
+              mode: searchMode,
               max_distance: sensitivityDistance,
             }),
           });
           const payload = await response.json();
           if (!response.ok) throw new Error(payload.error || "Fallo la busqueda");
           setResults(payload.results);
+          setResultScoreType(payload.score_type);
         } catch (err) {
           setError(err.message);
           setResults([]);
+          setResultScoreType("cosine_distance");
         } finally {
           setLoading(false);
         }
@@ -483,6 +719,7 @@ HTML = """<!doctype html>
 
       async function detailsSearch(event) {
         event?.preventDefault();
+        if (!query.trim()) return;
         setDetailsLoading(true);
         setError("");
         try {
@@ -510,6 +747,7 @@ HTML = """<!doctype html>
 
       async function salesSearch(event) {
         event?.preventDefault();
+        if (!salesQuery.trim()) return;
         setSalesLoading(true);
         setError("");
         try {
@@ -559,10 +797,10 @@ HTML = """<!doctype html>
       }
 
       useEffect(() => {
+        setResults([]);
+        setSalesResults([]);
+        setDetailsPayload(null);
         loadHealth()
-          .then(payload => {
-            if (payload.installed) search();
-          })
           .catch(err => setError(err.message));
         pollInstallStatus().catch(() => {});
       }, []);
@@ -617,6 +855,7 @@ where rownum <= :result_limit`;
               <p className="meta">
                 Busqueda por vectores sobre productos y ventas usando el modelo local.
               </p>
+              <p className="meta">Version app: {health?.app_version || "local"}</p>
             </div>
             <div className="pill">
               {health ? `${(health.part_count || 0) + (health.sale_count || 0)}/${health.target_count || 1316} filas indexadas` : "Revisando indice"}
@@ -636,13 +875,17 @@ where rownum <= :result_limit`;
             <section className="panel">
               <InstallNotice health={health} startInstall={startInstall} />
               <SearchForm query={query} setQuery={setQuery} limit={limit} setLimit={setLimit} onSubmit={search} loading={loading || !health?.installed} />
-              <ProductSearchOptions semanticSensitivity={semanticSensitivity} setSemanticSensitivity={setSemanticSensitivity} />
+              <ProductSearchOptions searchMode={searchMode} setSearchMode={setSearchMode} semanticSensitivity={semanticSensitivity} setSemanticSensitivity={setSemanticSensitivity} />
               <div className="toolbar">
-                {EXAMPLES.map(example => <button key={example} className="secondary" onClick={() => useExample(example)}>{example}</button>)}
+                {EXAMPLES.map(example => <button type="button" key={example} className="secondary" onClick={() => useExample(example)}>{example}</button>)}
               </div>
-              <div className="status">{results.length ? `${results.length} productos con busqueda vectorial y sensibilidad ${sensitivityLabel(semanticSensitivity)}` : ""}</div>
+              <div className="status">{results.length ? (
+                searchMode === "literal"
+                  ? `${results.length} productos usando busqueda literal con INSTR`
+                  : `${results.length} productos con busqueda vectorial y sensibilidad ${sensitivityLabel(semanticSensitivity)}`
+              ) : ""}</div>
               <section className="grid">
-                {results.map(part => <ResultCard key={part.id} part={part} />)}
+                {results.map(part => <ResultCard key={part.id} part={part} scoreType={resultScoreType} />)}
               </section>
             </section>
           )}
@@ -652,7 +895,7 @@ where rownum <= :result_limit`;
               <InstallNotice health={health} startInstall={startInstall} />
               <SearchForm query={salesQuery} setQuery={setSalesQuery} limit={limit} setLimit={setLimit} onSubmit={salesSearch} loading={salesLoading || !health?.installed} buttonLabel="Buscar ventas" />
               <div className="toolbar">
-                {SALES_EXAMPLES.map(example => <button key={example} className="secondary" onClick={() => useSalesExample(example)}>{example}</button>)}
+                {SALES_EXAMPLES.map(example => <button type="button" key={example} className="secondary" onClick={() => useSalesExample(example)}>{example}</button>)}
               </div>
               <div className="details-layout">
                 <div>
@@ -685,8 +928,8 @@ where rownum <= :result_limit`;
                   Reinstalar elimina y reconstruye solo las tablas de demo.
                 </p>
                 <div className="toolbar">
-                  <button className="primary" disabled={installRunning} onClick={() => startInstall(false)}>Instalar datos</button>
-                  <button className="danger" disabled={installRunning} onClick={() => startInstall(true)}>Reinstalar datos</button>
+                  <button type="button" className="primary" disabled={installRunning} onClick={() => startInstall(false)}>Instalar datos</button>
+                  <button type="button" className="danger" disabled={installRunning} onClick={() => startInstall(true)}>Reinstalar datos</button>
                 </div>
                 {installStatus && (
                   <div>
@@ -718,7 +961,7 @@ where rownum <= :result_limit`;
               <div className="details-layout">
                 <div>
                   <SearchForm query={query} setQuery={setQuery} limit={limit} setLimit={setLimit} onSubmit={detailsSearch} loading={detailsLoading || !health?.installed} buttonLabel="Inspeccionar" />
-                  <ProductSearchOptions semanticSensitivity={semanticSensitivity} setSemanticSensitivity={setSemanticSensitivity} />
+                  <ProductSearchOptions searchMode="vector" setSearchMode={() => {}} semanticSensitivity={semanticSensitivity} setSemanticSensitivity={setSemanticSensitivity} showMode={false} />
                   {detailsPayload?.query_vector && (
                     <div className="card">
                       <h3>Vector de consulta</h3>
@@ -737,7 +980,8 @@ where rownum <= :result_limit`;
                   <div className="card">
                     <h3>Conjunto de datos</h3>
                     <dl className="kv">
-                      <dt>Modelo</dt><dd>{health?.model || "all-MiniLM-L6-v2"}</dd>
+                      <dt>Modelo configurado</dt><dd>{health?.model || "modelo_local"}</dd>
+                      <dt>Modelo activo</dt><dd>{health?.active_model || "modelo_local"}</dd>
                       <dt>Dimensiones</dt><dd>{health?.embedding_dims || 384}</dd>
                       <dt>Tipo vector</dt><dd>{health?.embedding_vector_type || "int8"}</dd>
                       <dt>Productos</dt><dd>{health ? `${health.part_count || 0}` : "Desconocido"}</dd>
@@ -780,19 +1024,81 @@ def sales_embedding_text(sale: dict[str, Any]) -> str:
 
 
 class Embedder:
-    def __init__(self, model_name: str) -> None:
+    """Lazy wrapper around Sentence Transformers with an offline fallback."""
+
+    def __init__(
+        self,
+        model_name: str,
+        fallback_model_name: str,
+        expected_dims: int,
+        local_files_only: bool = False,
+    ) -> None:
         self.model_name = model_name
+        self.fallback_model_name = fallback_model_name
+        self.expected_dims = expected_dims
+        self.local_files_only = local_files_only
+        self.active_model_name = model_name
+        self.load_error: str | None = None
         self._model: Any | None = None
 
     @property
     def model(self) -> Any:
         if self._model is None:
-            from sentence_transformers import SentenceTransformer
-
-            self._model = SentenceTransformer(self.model_name)
+            self._model = self._load_model(self.model_name)
         return self._model
 
+    def _load_model(self, model_name: str) -> Any:
+        from sentence_transformers import SentenceTransformer
+
+        try:
+            model = SentenceTransformer(
+                model_name, local_files_only=self.local_files_only)
+            self._validate_dimensions(model, model_name)
+            self.active_model_name = (
+                f"{model_name} (cache local)" if self.local_files_only else model_name
+            )
+            self.load_error = None
+            return model
+        except Exception as exc:
+            try:
+                model = SentenceTransformer(model_name, local_files_only=True)
+                self._validate_dimensions(model, model_name)
+                self.active_model_name = f"{model_name} (cache local)"
+                self.load_error = str(exc)
+                print(
+                    f"No hubo acceso online para '{model_name}', "
+                    "pero se cargo desde el cache local.",
+                    file=sys.stderr,
+                )
+                return model
+            except Exception as local_exc:
+                self.load_error = f"{exc}; cache local: {local_exc}"
+
+            if model_name == self.fallback_model_name:
+                raise
+            print(
+                f"No se pudo cargar el modelo '{model_name}'. "
+                f"Usando fallback local '{self.fallback_model_name}'. Error: {self.load_error}",
+                file=sys.stderr,
+            )
+            model = SentenceTransformer(self.fallback_model_name)
+            self._validate_dimensions(model, self.fallback_model_name)
+            self.active_model_name = self.fallback_model_name
+            return model
+
+    def _validate_dimensions(self, model: Any, model_name: str) -> None:
+        get_dimensions = getattr(model, "get_embedding_dimension", None)
+        if get_dimensions is None:
+            get_dimensions = model.get_sentence_embedding_dimension
+        dimensions = int(get_dimensions())
+        if dimensions != self.expected_dims:
+            raise RuntimeError(
+                f"El modelo '{model_name}' genera {dimensions} dimensiones, "
+                f"pero la tabla Oracle usa VECTOR({self.expected_dims}, {EMBEDDING_VECTOR_TYPE})."
+            )
+
     def encode(self, text: str) -> array.array:
+        # Normalized embeddings work naturally with cosine distance.
         vector = self.model.encode(text, normalize_embeddings=True)
         return quantize_embedding(vector.tolist())
 
@@ -802,14 +1108,19 @@ class Embedder:
         return [quantize_embedding(vector.tolist()) for vector in vectors]
 
 
-embedder = Embedder(MODEL_NAME)
+embedder = Embedder(
+    MODEL_NAME, FALLBACK_MODEL_NAME, EMBEDDING_DIMS, EMBEDDING_LOCAL_FILES_ONLY)
 
 
 def quantize_embedding(vector: list[float]) -> array.array:
+    # Store compact int8 vectors in Oracle. Values are clipped to the signed
+    # byte range expected by VECTOR(384, int8).
     return array.array("b", [max(-127, min(127, round(value * 127))) for value in vector])
 
 
 def vector_to_json(vector: Any) -> list[int]:
+    # Convert Oracle/Python vector representations into JSON-friendly lists for
+    # the details tab.
     if vector is None:
         return []
     if isinstance(vector, array.array):
@@ -844,6 +1155,8 @@ def reset_schema(connection: oracledb.Connection) -> None:
 
 def ensure_schema(connection: oracledb.Connection) -> None:
     with connection.cursor() as cursor:
+        # Oracle 26ai stores embeddings in native VECTOR columns, so similarity
+        # search can run directly in SQL with vector_distance.
         execute_ddl(
             cursor,
             f"""
@@ -973,6 +1286,7 @@ def seed_sales(
     progress: Callable[[str, int, int, str], None] | None = None,
     base_count: int = 0,
 ) -> int:
+    # Sales are loaded after PRODUCTS because each sale references product_id.
     sales = build_sales_rows(products)
     rows_inserted = 0
     embeddings_generated = 0
@@ -1094,16 +1408,69 @@ def search_parts(
 ) -> dict[str, Any]:
     if not table_exists(connection) or count_parts(connection) < INVENTORY_TARGET:
         raise RuntimeError(
-            f"{TABLE_NAME} no estÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¡ instalada. Instala los datos antes de buscar.")
-    vector = embedder.encode(query)
+            f"{TABLE_NAME} no esta instalada. Instala los datos antes de buscar.")
+    query_text = query.lower()
+    result_limit = max(1, min(limit, 25))
+    if mode == "literal":
+        # Baseline search for the presentation: exact text containment with
+        # INSTR, similar to a LIKE-based product search.
+        with connection.cursor() as cursor:
+            cursor.execute(
+                f"""
+                select *
+                from (
+                    select
+                        id,
+                        part_number,
+                        name,
+                        category,
+                        description,
+                        unit_price,
+                        case
+                            when lower(part_number) = :query_text then 100
+                            when lower(name) = :query_text then 95
+                            when instr(lower(part_number), :query_text) > 0 then 90
+                            when instr(lower(name), :query_text) > 0 then 80
+                            when instr(lower(description), :query_text) > 0 then 70
+                            when instr(lower(category), :query_text) > 0 then 60
+                            else 0
+                        end as lexical_score
+                    from {TABLE_NAME}
+                    where instr(lower(part_number), :query_text) > 0
+                       or instr(lower(name), :query_text) > 0
+                       or instr(lower(description), :query_text) > 0
+                       or instr(lower(category), :query_text) > 0
+                    order by lexical_score desc, name
+                )
+                where rownum <= :result_limit
+                """,
+                query_text=query_text,
+                result_limit=result_limit,
+            )
+            results = []
+            for row in cursor.fetchall():
+                results.append({
+                    "id": int(row[0]),
+                    "part_number": row[1],
+                    "name": row[2],
+                    "category": row[3],
+                    "description": row[4],
+                    "unit_price": float(row[5]),
+                    "lexical_score": int(row[6]),
+                    "distance": 0.0,
+                })
+            return {
+                "query": query,
+                "mode": "literal",
+                "score_type": "literal_match",
+                "max_distance": None,
+                "results": results,
+            }
+
+    # Semantic search path: enrich the query, generate its embedding, and let
+    # Oracle rank rows by cosine distance against stored VECTOR values.
+    vector = embedder.encode(semantic_query_text(query))
     embedding_select = ", embedding" if include_vectors else ""
-    search_mode = "hybrid" if mode == "hybrid" else "vector"
-    order_by = "lexical_score desc, distance" if search_mode == "hybrid" else "distance"
-    distance_filter = (
-        "ranked.distance <= :max_distance or ranked.lexical_score > 0"
-        if search_mode == "hybrid"
-        else "ranked.distance <= :max_distance"
-    )
     max_distance_filter = max_distance if max_distance is not None else 999.0
     with connection.cursor() as cursor:
         cursor.execute(
@@ -1143,15 +1510,15 @@ def search_parts(
                         from {TABLE_NAME}
                     ) scored
                 ) ranked
-                where (:max_distance >= 999 or {distance_filter})
-                order by {order_by}
+                where (:max_distance >= 999 or ranked.distance <= :max_distance)
+                order by distance
             )
             where rownum <= :result_limit
             """,
             query_vector=vector,
-            query_text=query.lower(),
+            query_text=query_text,
             max_distance=max_distance_filter,
-            result_limit=max(1, min(limit, 25)),
+            result_limit=result_limit,
         )
         results = []
         for row in cursor.fetchall():
@@ -1170,8 +1537,8 @@ def search_parts(
             results.append(result)
         payload = {
             "query": query,
-            "mode": search_mode,
-            "score_type": "hybrid_lexical_then_cosine" if search_mode == "hybrid" else "cosine_distance",
+            "mode": "vector",
+            "score_type": "cosine_distance",
             "max_distance": max_distance,
             "results": results,
         }
@@ -1191,7 +1558,9 @@ def search_sales(connection: oracledb.Connection, query: str, limit: int) -> dic
     ):
         raise RuntimeError(
             f"{TABLE_NAME} y {SALES_TABLE_NAME} no estan instaladas. Instala los datos antes de buscar ventas.")
-    vector = embedder.encode(query)
+    # Sales search uses the same vector technique, but the embedded text is the
+    # full business context of each sale.
+    vector = embedder.encode(semantic_query_text(query))
     with connection.cursor() as cursor:
         cursor.execute(
             f"""
@@ -1272,6 +1641,10 @@ def health_payload(connection: oracledb.Connection) -> dict[str, Any]:
     return {
         "ok": True,
         "model": MODEL_NAME,
+        "active_model": embedder.active_model_name,
+        "fallback_model": FALLBACK_MODEL_NAME,
+        "model_load_error": embedder.load_error,
+        "app_version": APP_VERSION,
         "embedding_dims": EMBEDDING_DIMS,
         "embedding_vector_type": EMBEDDING_VECTOR_TYPE,
         "table_name": TABLE_NAME,
@@ -1435,6 +1808,8 @@ class RequestHandler(BaseHTTPRequestHandler):
         body = json.dumps(payload).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
+        self.send_header("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0")
+        self.send_header("Pragma", "no-cache")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
@@ -1443,6 +1818,8 @@ class RequestHandler(BaseHTTPRequestHandler):
         body = HTML.encode("utf-8")
         self.send_response(HTTPStatus.OK)
         self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0")
+        self.send_header("Pragma", "no-cache")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
